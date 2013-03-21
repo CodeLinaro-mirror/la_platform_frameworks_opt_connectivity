@@ -13,6 +13,7 @@ LOCAL_MODULE_TAGS := optional
 LOCAL_MODULE := services-ext
 
 LOCAL_JAVA_LIBRARIES := telephony-common services
+LOCAL_JAVA_LIBRARIES += com.qrd.plugin.feature_query
 
 include $(BUILD_JAVA_LIBRARY)
 
