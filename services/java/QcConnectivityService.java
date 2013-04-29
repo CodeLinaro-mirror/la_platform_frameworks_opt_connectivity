@@ -56,6 +56,7 @@ import android.net.CaptivePortalTracker;
 import android.net.ConnectivityManager;
 import android.net.DummyDataStateTracker;
 import android.net.EthernetDataTracker;
+import android.net.ethernet.EthernetStateTracker;
 import android.net.IConnectivityManager;
 import android.net.INetworkManagementEventObserver;
 import android.net.INetworkPolicyListener;
@@ -699,7 +700,11 @@ public class QcConnectivityService extends ConnectivityService {
                 case TYPE_WIMAX:
                     return makeWimaxStateTracker(mContext, mTrackerHandler);
                 case TYPE_ETHERNET:
-                    return EthernetDataTracker.getInstance();
+                    //return EthernetDataTracker.getInstance();
+                     EthernetStateTracker est = new EthernetStateTracker(mContext, mTrackerHandler);
+                     EthernetService ethService = new EthernetService(mContext, est);
+                     ServiceManager.addService(Context.ETHERNET_SERVICE, ethService);
+                     return est;
                 default:
                     throw new IllegalArgumentException(
                             "Trying to create a NetworkStateTracker for an unknown radio type: "
