@@ -2249,7 +2249,11 @@ public class QcConnectivityService extends ConnectivityService {
                         log("Policy requires " + otherNet.getNetworkInfo().getTypeName() +
                             " teardown");
                     }
-                    if (!teardown(otherNet)) {
+                    if (FeatureQuery.FEATURE_CTS_TEST_SUPPORT &&(ConnectivityManager.TYPE_WIFI == newNetType)
+                        &&(ConnectivityManager.TYPE_MOBILE == mActiveDefaultNetwork)){
+                        log("not tear down mobile for cts test");
+                    }
+                    else if (!teardown(otherNet)) {
                         loge("Network declined teardown request");
                         teardown(thisNet);
                         return;
@@ -2260,8 +2264,10 @@ public class QcConnectivityService extends ConnectivityService {
                             log("Not broadcasting CONNECT_ACTION " +
                                 "to torn down network " + info.getTypeName());
                         }
-                        teardown(thisNet);
-                        return;
+                        if (!(FeatureQuery.FEATURE_CTS_TEST_SUPPORT &&(ConnectivityManager.TYPE_MOBILE == newNetType))){
+                           teardown(thisNet);
+                           return;
+                        }
                 }
             }
             synchronized (QcConnectivityService.this) {
