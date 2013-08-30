@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2013 The Linux Foundation. All rights reserved
+ * Copyright (c) 2013 The Linux Foundation. All rights reserved.
  * Not a Contribution.
  *
  * Copyright (C) 2008 The Android Open Source Project
@@ -4867,6 +4867,8 @@ public class QcConnectivityService extends ConnectivityService {
                 usedNetworkType = ConnectivityManager.TYPE_MOBILE_IMS;
             } else if (TextUtils.equals(feature, Phone.FEATURE_ENABLE_CBS)) {
                 usedNetworkType = ConnectivityManager.TYPE_MOBILE_CBS;
+            } else if (TextUtils.equals(feature, Phone.FEATURE_ENABLE_DM)) {
+                usedNetworkType = ConnectivityManager.TYPE_MOBILE_DM;
             } else {
                 Slog.e(TAG, "Can't match any mobile netTracker!");
             }
