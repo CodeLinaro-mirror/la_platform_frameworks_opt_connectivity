@@ -3868,6 +3868,14 @@ public class QcConnectivityService extends ConnectivityService {
                     }
                 }
                 flushVmDnsCache();
+                //Ensure this netType has ipv4 address
+                if (mClat.requiresClat(netType, mNetTrackers[netType])) {
+                //If clat is running and don't have interface up then stop and start
+                    if (mClat.isStarted() && !(mClat.isRunning())) {
+                        mClat.stopClat();
+                        mClat.startClat(mNetTrackers[netType]);
+                    }
+                }
             }
 
             /**
