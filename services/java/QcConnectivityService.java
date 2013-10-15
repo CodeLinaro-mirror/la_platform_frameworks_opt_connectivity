@@ -3517,6 +3517,11 @@ public class QcConnectivityService extends ConnectivityService {
                           mOtherDefaultInetConditionPublished = 0,
                           mOtherDefaultConnectionSequence = 0;
             protected boolean mOtherInetConditionChangeInFlight = false;
+            protected int resetConnections = 0;
+
+            protected DualConnectivityState() {
+                 resetConnections = SystemProperties.getInt("persist.cne.wqe.db", 0);
+            }
 
             @Override
             public boolean processMessage(Message msg) {
@@ -3674,7 +3679,7 @@ public class QcConnectivityService extends ConnectivityService {
                 if (DBG) log(getCurrentState().getName() + " runOnEnter");
                 // reset to implementation state specific route metric and update default route
                 mRouteAttributes[myDefaultNet].setMetric(0);
-                mRouteAttributes[otherDefaultNet].setMetric(20);
+                mRouteAttributes[otherDefaultNet].setMetric(40);
                 updateDefaultRouteMetric(myDefaultNet);
             }
 
@@ -3743,9 +3748,9 @@ public class QcConnectivityService extends ConnectivityService {
                     mActiveDefaultNetwork = myDefaultNet;
                     updateDefaultRouteMetric(otherDefaultNet);
                     // Tell VPN of default net switch
-                    mVpn.interfaceStatusChanged(
-                            mNetTrackers[otherDefaultNet].getLinkProperties().getInterfaceName(),
-                            false);
+                    String iface =
+                            mNetTrackers[otherDefaultNet].getLinkProperties().getInterfaceName();
+                    mVpn.interfaceStatusChanged(iface, false);
                     /**
                     * moved this logic from orig handleConnectivityChange to here, to allow only one
                     * default http proxy at any given time.
@@ -3755,6 +3760,11 @@ public class QcConnectivityService extends ConnectivityService {
                     // update the TCP params to new default net
                     // before announcing connectivity switch
                     updateNetworkSettings(mNetTrackers[myDefaultNet]);
+                    if( resetConnections == 1 ) {
+                        //reset all socket connections on wifi/mobile when it is no
+                        //longer active default network
+                        NetworkUtils.resetConnections(iface, NetworkUtils.RESET_ALL_ADDRESSES);
+                    }
                     sendConnectivitySwitchBroadcast(reason);
                 } else {
                     //pre switch handling in old state
@@ -4424,15 +4434,23 @@ public class QcConnectivityService extends ConnectivityService {
                     }
                 }
 
-                if (VDBG) {
-                    log("Adding " + r + " with metric " + metric + " for interface " + ifaceName);
-                }
                 try {
                      //metric update removes existing route and adds another
                      //with newer metric. So check for duplicate here.
                      if (! mAddedRoutes.contains(r))
                          mAddedRoutes.add(r);  // only track default table
                      if (VDBG) log("Routes in main table - [ " + mAddedRoutes + " ]");
+                     if (r.getGateway() instanceof Inet6Address) {
+                         //Adjust metirc to compensate for kernel installed routes
+                         if (metric > 0) {
+                            metric += 1024;
+                         } else {
+                             metric = 256;
+                         }
+                     }
+                     if (VDBG) {
+                         log("Adding " + r + " with metric " + metric + " for interface " + ifaceName);
+                     }
                      mNetd.addRouteWithMetric(ifaceName, metric, r);
                 } catch (Exception e) {
                     // never crash - catch them all
