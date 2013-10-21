@@ -421,6 +421,7 @@ public class QcConnectivityService extends ConnectivityService {
          */
         private int tableId;
         private int metric;
+        private int metricV6;
 
         public RouteAttributes () {
         //We are assuming that MAX network types supported on android won't
@@ -428,6 +429,9 @@ public class QcConnectivityService extends ConnectivityService {
         //safe to do it this way for now.
             tableId = ++mRouteIdCtr;
             metric = 0;
+            //defaut metric assigned by linux kernel is 1024. Keep this lower
+            //until v6 route addition by kernel is suppressed.
+            metricV6 = 1004;
         }
 
         public int getTableId() {
@@ -438,8 +442,16 @@ public class QcConnectivityService extends ConnectivityService {
             return metric;
         }
 
+        public int getV6Metric() {
+            return metricV6;
+        }
+
         public void setMetric(int m) {
             metric = m;
+            if ( m > 0 )
+                metricV6 = 1024+m;
+            else
+                metricV6 = 1004;
         }
     }
     private RouteAttributes[]  mRouteAttributes;
@@ -3853,6 +3865,10 @@ public class QcConnectivityService extends ConnectivityService {
                     if (myDefaultDnsNet == type) { // reprioritize dns to other
                         handleDnsReprioritization(otherDefaultNet, TYPE_NONE);
                     }
+                    //reset metric for other default net to 0 as it is the only
+                    //connected network.
+                    mRouteAttributes[otherDefaultNet].setMetric(0);
+                    updateDefaultRouteMetric(otherDefaultNet);
 
                     mConnectedDefaultNetworks.remove(type);
                     // reset ActiveDefault to other and send broadcast
@@ -4251,7 +4267,11 @@ public class QcConnectivityService extends ConnectivityService {
 
                 for (RouteInfo r : lp.getRoutes()) {
                     if (r == null || r.isHostRoute()) continue;
-                    addRoute(lp, r, 0, mRouteAttributes[type].getMetric());
+                    if (r.getGateway() instanceof Inet6Address) {
+                        addRoute(lp, r, 0, mRouteAttributes[type].getV6Metric());
+                    } else {
+                        addRoute(lp, r, 0, mRouteAttributes[type].getMetric());
+                    }
                 }
             }
 
@@ -4295,6 +4315,11 @@ public class QcConnectivityService extends ConnectivityService {
                     int cycleCount, int defaultRouteMetric) {
 
                 if (DBG) log(getCurrentState().getName() + " addRoute");
+
+                if (defaultRouteMetric > 1024) {
+                    log("not adding V6 default route for non-active default network");
+                    return false;
+                }
 
                 int metric = 0;
                 String ifaceName = lp.getInterfaceName();
@@ -4389,7 +4414,10 @@ public class QcConnectivityService extends ConnectivityService {
                 for (RouteInfo r : routeDiff.added) {
                     if (isLinkDefault || ! r.isDefaultRoute()) {
                         // add to main table - uses custom addRoute with metric
-                        addRoute(newLp, r, 0, ra.getMetric());
+                        if (r.getGateway() instanceof Inet6Address)
+                            addRoute(newLp, r, 0, ra.getV6Metric());
+                        else
+                            addRoute(newLp, r, 0, ra.getMetric());
                     } else {
                         // add to a secondary route table - uses default addRoute method
                         QcConnectivityService.this.addRoute(newLp, r, TO_SECONDARY_TABLE);
