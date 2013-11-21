@@ -30,6 +30,7 @@ import static android.net.ConnectivityManager.TYPE_ETHERNET;
 import static android.net.ConnectivityManager.TYPE_MOBILE;
 import static android.net.ConnectivityManager.TYPE_WIFI;
 import static android.net.ConnectivityManager.TYPE_WIMAX;
+import static android.net.ConnectivityManager.TYPE_NONE;
 import static android.net.ConnectivityManager.getNetworkTypeName;
 import static android.net.ConnectivityManager.isNetworkTypeValid;
 import static android.net.NetworkPolicyManager.RULE_ALLOW_ALL;
@@ -420,6 +421,7 @@ public class QcConnectivityService extends ConnectivityService {
          */
         private int tableId;
         private int metric;
+        private int metricV6;
 
         public RouteAttributes () {
         //We are assuming that MAX network types supported on android won't
@@ -427,6 +429,9 @@ public class QcConnectivityService extends ConnectivityService {
         //safe to do it this way for now.
             tableId = ++mRouteIdCtr;
             metric = 0;
+            //defaut metric assigned by linux kernel is 1024. Keep this lower
+            //until v6 route addition by kernel is suppressed.
+            metricV6 = 1004;
         }
 
         public int getTableId() {
@@ -437,8 +442,16 @@ public class QcConnectivityService extends ConnectivityService {
             return metric;
         }
 
+        public int getV6Metric() {
+            return metricV6;
+        }
+
         public void setMetric(int m) {
             metric = m;
+            if ( m > 0 )
+                metricV6 = 1024+m;
+            else
+                metricV6 = 1004;
         }
     }
     private RouteAttributes[]  mRouteAttributes;
@@ -2865,6 +2878,7 @@ public class QcConnectivityService extends ConnectivityService {
         static final int HSM_HANDLE_SUBTYPE_CHANGED = HSM_MSG_MIN + 12;
 
         private int myDefaultDnsNet;
+        private int otherDefaultDnsNet;
         // List to track multiple active default networks
         private ConnectedDefaultNetworkSet mConnectedDefaultNetworks;
         //Maximum simultaneous default networks supported in normal operation.
@@ -3070,8 +3084,8 @@ public class QcConnectivityService extends ConnectivityService {
                     {
                         info = (NetworkInfo) msg.obj;
                         sendMessageAtFrontOfQueue(obtainMessage(
-                                HSM_HANDLE_SUBTYPE_CHANGED,
-                                info.getType(), 0));
+                                    HSM_HANDLE_SUBTYPE_CHANGED,
+                                    info.getType(), 0));
 
                         break;
                     }
@@ -3238,10 +3252,11 @@ public class QcConnectivityService extends ConnectivityService {
                     }
                     case HSM_HANDLE_SUBTYPE_CHANGED:
                     {
-                        int type = msg.arg1;
-                        updateNetworkSettings(mNetTrackers[type]);
-                        break;
+                       int type = msg.arg1;
+                       updateNetworkSettings(mNetTrackers[type]);
+                       break;
                     }
+
                     default:
                         loge(getCurrentState().getName() + " ignoring unhandled message");
                 }
@@ -3273,6 +3288,7 @@ public class QcConnectivityService extends ConnectivityService {
                 mRouteAttributes[TYPE_MOBILE].setMetric(0);
                 //make wifi higher priority dns than 3g by default.
                 myDefaultDnsNet = TYPE_WIFI;
+                otherDefaultDnsNet = TYPE_NONE; //would never match (reset)
             }
 
             @Override
@@ -3486,7 +3502,7 @@ public class QcConnectivityService extends ConnectivityService {
                     {
                         int type = msg.arg1;
                         boolean doReset = (msg.arg2 == 1);
-                        handleConnectivityChange(type, doReset); //private handler
+                        handleConnectivityChange(type, doReset, true); //private handler
                         ret = HANDLED;
                         break;
                     }
@@ -3548,12 +3564,20 @@ public class QcConnectivityService extends ConnectivityService {
                     }
                     case EVENT_REPRIORITIZE_DNS:
                     {
-                        int type = msg.arg1;
-                        if (type != myDefaultDnsNet) {
-                            handleDnsReprioritization(type);
-                        } else {
-                            logw("Dns is already prioritized for network " + type);
+                        int primary = msg.arg1;
+                        int secondary = msg.arg2;
+                        if ( (myDefaultDnsNet != primary) ||
+                                (otherDefaultDnsNet != secondary) )
+                        {
+                            handleDnsReprioritization(primary, secondary);
                         }
+                        else
+                        {
+                            logw("Dns is already prioritized for network" +
+                                    " p " + primary +
+                                    " s " + secondary);
+                        }
+
                         ret = HANDLED;
                         break;
                     }
@@ -3565,15 +3589,15 @@ public class QcConnectivityService extends ConnectivityService {
                     }
                     case HSM_HANDLE_SUBTYPE_CHANGED:
                     {
-                        int type =  msg.arg1;
-                        if (type == myDefaultNet) {
-                            updateNetworkSettings(mNetTrackers[myDefaultNet]);
-                        } else {
-                            logw("ingoring subType change for other default net");
-                        }
-                        ret = HANDLED;
-                        break;
-                    }
+                       int type =  msg.arg1;
+                       if (type == myDefaultNet) {
+                       updateNetworkSettings(mNetTrackers[myDefaultNet]);
+                       } else {
+                             log("ingoring subType change for other default net");
+                       }
+                       ret = HANDLED;
+                       break;
+                     }
 
                     default:
                         ret = NOT_HANDLED;
@@ -3684,22 +3708,26 @@ public class QcConnectivityService extends ConnectivityService {
              * Caller must grab mDnsLock
              */
             private boolean updateDns(String iface, Collection<InetAddress> netDnses) {
-
                 if (DBG) log(getCurrentState().getName() + " updateDns");
                 boolean changed = false;
                 int last = 0;
                 List<InetAddress> dnses = new ArrayList<InetAddress>();
+                LinkProperties mlp = null;
+                LinkProperties olp = null;
 
-                LinkProperties mlp = mNetTrackers[myDefaultNet].getLinkProperties();
-                LinkProperties olp = mNetTrackers[otherDefaultNet].getLinkProperties();
+                if (null == (mlp = mNetTrackers[myDefaultDnsNet].getLinkProperties() ))
+                {
+                    if (DBG) log("mlp is NULL"); //invalid. should never occur
+                    return false;
+                }
 
-                if (mlp != null) dnses.addAll(mlp.getDnses());
+                if (otherDefaultDnsNet != TYPE_NONE) {
+                    olp = mNetTrackers[otherDefaultDnsNet].getLinkProperties();
+                }
+
+                dnses.addAll(mlp.getDnses());
                 if (olp != null) {
-                    if (otherDefaultNet == myDefaultDnsNet) {
-                        dnses.addAll(0, olp.getDnses());
-                    } else {
-                        dnses.addAll(olp.getDnses());
-                    }
+                    dnses.addAll(olp.getDnses());
                 }
 
                 if (dnses.size() == 0 && mDefaultDns != null) {
@@ -3737,20 +3765,10 @@ public class QcConnectivityService extends ConnectivityService {
 
                 if (changed) {
                     try {
-                        if (iface != null && netDnses != null) {
-                            // only update interface dns cache for the changed iface.
-                            mNetd.setDnsServersForInterface( iface,
-                                    NetworkUtils.makeStrings(netDnses) );
-                        }
-                        // set appropriate default iface for dns cache
-                        String defDnsIface = null;
-                        if (myDefaultDnsNet == myDefaultNet && mlp != null) {
-                            defDnsIface = mlp.getInterfaceName();
-                        } else if (olp != null) {
-                            defDnsIface = olp.getInterfaceName();
-                        }
-                        if (!TextUtils.isEmpty(defDnsIface)) {
-                            mNetd.setDefaultInterfaceForDns(defDnsIface);
+                        mNetd.setDnsServersForInterface(mlp.getInterfaceName(), NetworkUtils.makeStrings(mlp.getDnses()) );
+                        mNetd.setDefaultInterfaceForDns(mlp.getInterfaceName());
+                        if (olp != null) {
+                            mNetd.setDnsServersForInterface(olp.getInterfaceName(), NetworkUtils.makeStrings(olp.getDnses()) );
                         }
                     } catch (Exception e) {
                         if (VDBG) loge("exception setting default dns interface: " + e);
@@ -3762,7 +3780,7 @@ public class QcConnectivityService extends ConnectivityService {
             /**
              * Reprioritizes the specified networks name servers.
              */
-            protected void handleDnsReprioritization (int netType) {
+            protected void handleDnsReprioritization (int netType, int netTypeSecondary) {
 
                 if (DBG) log(getCurrentState().getName() + " handleDnsReprioritization");
                 // only change dns priority for networks we can handle in this state.
@@ -3771,10 +3789,11 @@ public class QcConnectivityService extends ConnectivityService {
                     return;
                 }
 
-                log("Prioritizing Dns for network " + netType);
+                log("Prioritizing Dns for network " + netType + ", " + netTypeSecondary);
 
                 synchronized (mDnsLock) {
                     myDefaultDnsNet = netType;
+                    otherDefaultDnsNet = netTypeSecondary;
                     if (!mDnsOverridden) {
                         if (updateDns(null, null)) bumpDns();
                     }
@@ -3844,8 +3863,13 @@ public class QcConnectivityService extends ConnectivityService {
 
                 if (type == myDefaultNet) {
                     if (myDefaultDnsNet == type) { // reprioritize dns to other
-                        handleDnsReprioritization(otherDefaultNet);
+                        handleDnsReprioritization(otherDefaultNet, TYPE_NONE);
                     }
+                    //reset metric for other default net to 0 as it is the only
+                    //connected network.
+                    mRouteAttributes[otherDefaultNet].setMetric(0);
+                    updateDefaultRouteMetric(otherDefaultNet);
+
                     mConnectedDefaultNetworks.remove(type);
                     // reset ActiveDefault to other and send broadcast
                     mActiveDefaultNetwork = otherDefaultNet;
@@ -3913,7 +3937,9 @@ public class QcConnectivityService extends ConnectivityService {
                     }
                 }
                 // do this before we broadcast the change - use custom handler
-                handleConnectivityChange(type, doReset);
+                // do not do dnsconfig for other net type
+                boolean doDns = (type == myDefaultNet);
+                handleConnectivityChange(type, doReset, doDns);
 
                 final Intent immediateIntent = new Intent(intent);
                 immediateIntent.setAction(CONNECTIVITY_ACTION_IMMEDIATE);
@@ -3922,7 +3948,7 @@ public class QcConnectivityService extends ConnectivityService {
 
                 // reprioritize dns to remove other net's dnses
                 if (myDefaultDnsNet == type) {
-                    handleDnsReprioritization(myDefaultNet);
+                    handleDnsReprioritization(myDefaultNet, TYPE_NONE);
                 }
                 //Stop tracking other default network
                 mConnectedDefaultNetworks.remove(type);
@@ -4003,14 +4029,19 @@ public class QcConnectivityService extends ConnectivityService {
                 }
                 thisNet.setTeardownRequested(false);
                 if (type == myDefaultNet) {
-                    updateNetworkSettings(thisNet);
+                  updateNetworkSettings(thisNet);
                 }
-                handleConnectivityChange(type, false); // private handler
+
+                // private handler
+                // do not do dnsconfig for other net type
+                boolean doDns = (type == myDefaultNet);
+                handleConnectivityChange(type, false, doDns);
                 if (type != otherDefaultNet) { // squelch broadcast for other default net
                     sendConnectedBroadcastDelayed(info, getConnectivityChangeDelay());
                 } else if (type == TYPE_WIFI) {
                     sendConnectivityUpBroadcast(type);
                 }
+
                 // notify battery stats service about this network
                 final String iface = thisNet.getLinkProperties().getInterfaceName();
                 if (iface != null) {
@@ -4112,13 +4143,16 @@ public class QcConnectivityService extends ConnectivityService {
              * according to which networks are connected, and ensuring that the
              * right routing table entries exist.
              */
-            private void handleConnectivityChange(int netType, boolean doReset) {
+            private void handleConnectivityChange(int netType, boolean doReset,
+                                                  boolean doDns) {
 
                 if (DBG) log(getCurrentState().getName() + " handleConnectivityChange");
                 int resetMask = doReset ? NetworkUtils.RESET_ALL_ADDRESSES : 0;
                  //If a non-default network is enabled, add the host routes that
                  //will allow it's DNS servers to be accessed.
-                handleDnsConfigurationChange(netType); // use custom handler
+                if (doDns) {
+                    handleDnsConfigurationChange(netType); // use custom handler
+                }
 
                 LinkProperties curLp = mCurrentLinkProperties[netType];
                 LinkProperties newLp = null;
@@ -4233,7 +4267,11 @@ public class QcConnectivityService extends ConnectivityService {
 
                 for (RouteInfo r : lp.getRoutes()) {
                     if (r == null || r.isHostRoute()) continue;
-                    addRoute(lp, r, 0, mRouteAttributes[type].getMetric());
+                    if (r.getGateway() instanceof Inet6Address) {
+                        addRoute(lp, r, 0, mRouteAttributes[type].getV6Metric());
+                    } else {
+                        addRoute(lp, r, 0, mRouteAttributes[type].getMetric());
+                    }
                 }
             }
 
@@ -4277,6 +4315,11 @@ public class QcConnectivityService extends ConnectivityService {
                     int cycleCount, int defaultRouteMetric) {
 
                 if (DBG) log(getCurrentState().getName() + " addRoute");
+
+                if (defaultRouteMetric > 1024) {
+                    log("not adding V6 default route for non-active default network");
+                    return false;
+                }
 
                 int metric = 0;
                 String ifaceName = lp.getInterfaceName();
@@ -4371,7 +4414,10 @@ public class QcConnectivityService extends ConnectivityService {
                 for (RouteInfo r : routeDiff.added) {
                     if (isLinkDefault || ! r.isDefaultRoute()) {
                         // add to main table - uses custom addRoute with metric
-                        addRoute(newLp, r, 0, ra.getMetric());
+                        if (r.getGateway() instanceof Inet6Address)
+                            addRoute(newLp, r, 0, ra.getV6Metric());
+                        else
+                            addRoute(newLp, r, 0, ra.getMetric());
                     } else {
                         // add to a secondary route table - uses default addRoute method
                         QcConnectivityService.this.addRoute(newLp, r, TO_SECONDARY_TABLE);
