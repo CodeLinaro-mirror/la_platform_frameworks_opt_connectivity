@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2013 The Linux Foundation. All rights reserved
+ * Copyright (c) 2013-2014 The Linux Foundation. All rights reserved
  * Not a Contribution.
  *
  * Copyright (C) 2008 The Android Open Source Project
@@ -739,6 +739,7 @@ public class QcConnectivityService extends ConnectivityService {
 
         // start network sampling ..
         Intent intent = new Intent(ACTION_PKT_CNT_SAMPLE_INTERVAL_ELAPSED, null);
+        intent.addFlags(Intent.FLAG_RECEIVER_REGISTERED_ONLY_BEFORE_BOOT);
         mSampleIntervalElapsedIntent = PendingIntent.getBroadcast(mContext,
                 SAMPLE_INTERVAL_ELAPSED_REQUEST_CODE, intent, 0);
 
@@ -2298,7 +2299,7 @@ public class QcConnectivityService extends ConnectivityService {
     }
 
     @Override
-    void systemReady() {
+    protected void systemReady() {
         mCaptivePortalTracker = CaptivePortalTracker.makeCaptivePortalTracker(mContext, this);
         loadGlobalProxy();
 
@@ -4145,6 +4146,9 @@ public class QcConnectivityService extends ConnectivityService {
                     if (myDefaultDnsNet == type) { // reprioritize dns to other
                         handleDnsReprioritization(otherDefaultNet, TYPE_NONE);
                     }
+
+                    // remove default route first
+                    removeDefaultRoutes(myDefaultNet);
                     //reset metric for other default net to 0 as it is the only
                     //connected network.
                     mRouteAttributes[otherDefaultNet].setMetric(0);
@@ -5215,7 +5219,8 @@ public class QcConnectivityService extends ConnectivityService {
         Slog.v(TAG, s);
     }
 
-    public int convertFeatureToNetworkType(int networkType, String feature) {
+    @Override
+    protected int convertFeatureToNetworkType(int networkType, String feature) {
         int usedNetworkType = networkType;
 
         if(networkType == ConnectivityManager.TYPE_MOBILE) {
@@ -6547,7 +6552,8 @@ public class QcConnectivityService extends ConnectivityService {
         setAlarm(samplingIntervalInSeconds * 1000, mSampleIntervalElapsedIntent);
     }
 
-    void setAlarm(int timeoutInMilliseconds, PendingIntent intent) {
+    @Override
+    protected void setAlarm(int timeoutInMilliseconds, PendingIntent intent) {
         long wakeupTime = SystemClock.elapsedRealtime() + timeoutInMilliseconds;
         mAlarmManager.set(AlarmManager.ELAPSED_REALTIME_WAKEUP, wakeupTime, intent);
     }
