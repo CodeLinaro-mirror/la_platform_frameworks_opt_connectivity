@@ -3689,6 +3689,8 @@ public class QcConnectivityService extends ConnectivityService {
                     mVpn.interfaceStatusChanged(
                             mNetTrackers[otherDefaultNet].getLinkProperties().getInterfaceName(),
                             false);
+                    QcConnectivityService.this.handleApplyDefaultProxy(
+                                    mNetTrackers[myDefaultNet].getLinkProperties().getHttpProxy());
                     // update the TCP params to new default net
                     // before announcing connectivity switch
                     updateNetworkSettings(mNetTrackers[myDefaultNet]);
@@ -3877,6 +3879,8 @@ public class QcConnectivityService extends ConnectivityService {
                     otherInfo.setFailover(true);
                     // update the TCP params to the updated mActiveDefaultNetwork
                     // before sending broadcast
+                    QcConnectivityService.this.handleApplyDefaultProxy(
+                            mNetTrackers[mActiveDefaultNetwork].getLinkProperties().getHttpProxy());
                     updateNetworkSettings(mNetTrackers[mActiveDefaultNetwork]);
                     sendConnectedBroadcast(otherInfo);
                     return -1; // defer and transition to parent
@@ -4199,7 +4203,7 @@ public class QcConnectivityService extends ConnectivityService {
                             }
                         }
                     }
-                    if (mNetConfigs[netType].isDefault()) {
+                    if (netType == myDefaultNet) {
                         handleApplyDefaultProxy(newLp.getHttpProxy());
                     }
                 } else {
