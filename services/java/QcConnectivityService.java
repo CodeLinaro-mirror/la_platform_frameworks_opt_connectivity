@@ -2051,6 +2051,11 @@ public class QcConnectivityService extends ConnectivityService {
             } else {
                 mDefaultInetConditionPublished = 0; // we're not connected anymore
                 intent.putExtra(ConnectivityManager.EXTRA_NO_CONNECTIVITY, true);
+                try { //clear default dns from resolver cache
+                    mNetd.setDefaultInterfaceForDns("");
+                } catch (Exception e) {
+                    loge("exception when try to clear default interface for DNS", e);
+                }
             }
         }
         intent.putExtra(ConnectivityManager.EXTRA_INET_CONDITION, mDefaultInetConditionPublished);
@@ -4161,6 +4166,8 @@ public class QcConnectivityService extends ConnectivityService {
                     otherInfo.setFailover(true);
                     // update the TCP params to the updated mActiveDefaultNetwork
                     // before sending broadcast
+                    QcConnectivityService.this.handleApplyDefaultProxy(
+                            mNetTrackers[mActiveDefaultNetwork].getLinkProperties().getHttpProxy());
                     updateNetworkSettings(mNetTrackers[mActiveDefaultNetwork]);
                     sendConnectedBroadcast(otherInfo);
                     return -1; // defer and transition to parent
