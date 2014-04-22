@@ -263,6 +263,13 @@ public class QcConnectivityService extends ConnectivityService {
     private INetworkManagementService mNetd;
     private INetworkPolicyManager mPolicyManager;
 
+    /*
+     * change default sampling interval to MAX integer to provent UE
+     * wake up every 12 minutes (in ConnectivityService.java) to save
+     * power consumption
+     */
+    protected static final int DEFAULT_SAMPLING_INTERVAL_IN_SECONDS =
+        (VDBG ? 30 : Integer.MAX_VALUE);
     private static final int MAX_NETWORK_STATE_TRACKER_EVENT = 100;
 
     /**
