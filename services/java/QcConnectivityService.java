@@ -6555,13 +6555,23 @@ public class QcConnectivityService extends ConnectivityService {
 
         log("Done.");
 
+
         int samplingIntervalInSeconds = Settings.Global.getInt(mContext.getContentResolver(),
                 Settings.Global.CONNECTIVITY_SAMPLING_INTERVAL_IN_SECONDS,
                 DEFAULT_SAMPLING_INTERVAL_IN_SECONDS);
 
-        if (DBG) log("Setting timer for " + String.valueOf(samplingIntervalInSeconds) + "seconds");
+        // Only setAlarm if CONNECTIVITY_SAMPLING_INTERVAL_IN_SECONDS is set in
+        // Settings.db or VDBG is true. Otherwise, DEFAULT_SAMPLING_INTERVAL_IN_SECONDS
+        // is set to -1 by default in ConnectivityService.java.
+        // By setting to -1, it disables setAlarm to reduce power consumption
+        // as currently there is no user of these sampled statistics.
+        if ( samplingIntervalInSeconds > 0 ){
+            if (DBG) log("Setting timer for " +
+                         String.valueOf(samplingIntervalInSeconds) + "seconds");
 
-        setAlarm(samplingIntervalInSeconds * 1000, mSampleIntervalElapsedIntent);
+            setAlarm(samplingIntervalInSeconds * 1000, mSampleIntervalElapsedIntent);
+        }
+
     }
 
     @Override
