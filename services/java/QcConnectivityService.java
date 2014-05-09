@@ -2019,12 +2019,14 @@ public class QcConnectivityService extends ConnectivityService {
          * in accordance with network preference policies.
          */
         if (!mNetConfigs[prevNetType].isDefault()) {
-            List<Integer> pids = mNetRequestersPids[prevNetType];
-            for (Integer pid : pids) {
-                // will remove them because the net's no longer connected
-                // need to do this now as only now do we know the pids and
-                // can properly null things that are no longer referenced.
-                reassessPidDns(pid.intValue(), false);
+            synchronized(this) {
+                List<Integer> pids = mNetRequestersPids[prevNetType];
+                for (Integer pid : pids) {
+                    // will remove them because the net's no longer connected
+                    // need to do this now as only now do we know the pids and
+                    // can properly null things that are no longer referenced.
+                    reassessPidDns(pid.intValue(), false);
+                }
             }
         }
 
@@ -2976,12 +2978,14 @@ public class QcConnectivityService extends ConnectivityService {
                     if (DBG) loge("exception setting dns servers: " + e);
                 }
                 // set per-pid dns for attached secondary nets
-                List<Integer> pids = mNetRequestersPids[netType];
-                for (Integer pid : pids) {
-                    try {
-                        mNetd.setDnsInterfaceForPid(p.getInterfaceName(), pid);
-                    } catch (Exception e) {
-                        Slog.e(TAG, "exception setting interface for pid: " + e);
+                synchronized(this) {
+                    List<Integer> pids = mNetRequestersPids[netType];
+                    for (Integer pid : pids) {
+                        try {
+                            mNetd.setDnsInterfaceForPid(p.getInterfaceName(), pid);
+                        } catch (Exception e) {
+                            Slog.e(TAG, "exception setting interface for pid: " + e);
+                        }
                     }
                 }
             }
@@ -4112,12 +4116,14 @@ public class QcConnectivityService extends ConnectivityService {
                             if (DBG) loge("exception setting dns servers: " + e);
                         }
                         // set per-pid dns for attached secondary nets
-                        List<Integer> pids = mNetRequestersPids[netType];
-                        for (Integer pid : pids) {
-                            try {
-                                mNetd.setDnsInterfaceForPid(p.getInterfaceName(), pid);
-                            } catch (Exception e) {
-                                Slog.e(TAG, "exception setting interface for pid: " + e);
+                        synchronized(this) {
+                            List<Integer> pids = mNetRequestersPids[netType];
+                            for (Integer pid : pids) {
+                                try {
+                                    mNetd.setDnsInterfaceForPid(p.getInterfaceName(), pid);
+                                } catch (Exception e) {
+                                    Slog.e(TAG, "exception setting interface for pid: " + e);
+                                }
                             }
                         }
                     }
@@ -6550,13 +6556,23 @@ public class QcConnectivityService extends ConnectivityService {
 
         log("Done.");
 
+
         int samplingIntervalInSeconds = Settings.Global.getInt(mContext.getContentResolver(),
                 Settings.Global.CONNECTIVITY_SAMPLING_INTERVAL_IN_SECONDS,
                 DEFAULT_SAMPLING_INTERVAL_IN_SECONDS);
 
-        if (DBG) log("Setting timer for " + String.valueOf(samplingIntervalInSeconds) + "seconds");
+        // Only setAlarm if CONNECTIVITY_SAMPLING_INTERVAL_IN_SECONDS is set in
+        // Settings.db or VDBG is true. Otherwise, DEFAULT_SAMPLING_INTERVAL_IN_SECONDS
+        // is set to -1 by default in ConnectivityService.java.
+        // By setting to -1, it disables setAlarm to reduce power consumption
+        // as currently there is no user of these sampled statistics.
+        if ( samplingIntervalInSeconds > 0 ){
+            if (DBG) log("Setting timer for " +
+                         String.valueOf(samplingIntervalInSeconds) + "seconds");
 
-        setAlarm(samplingIntervalInSeconds * 1000, mSampleIntervalElapsedIntent);
+            setAlarm(samplingIntervalInSeconds * 1000, mSampleIntervalElapsedIntent);
+        }
+
     }
 
     @Override
