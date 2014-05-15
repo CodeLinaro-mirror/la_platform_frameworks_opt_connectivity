@@ -2169,6 +2169,7 @@ public class QcConnectivityService extends ConnectivityService {
                     log("tryFailover: set mActiveDefaultNetwork=-1, prevNetType=" + prevNetType);
                 }
                 mActiveDefaultNetwork = -1;
+                resetTcpDelayedAckSettings(mNetTrackers[prevNetType]);
             }
 
             // don't signal a reconnect for anything lower or equal priority than our
@@ -2467,9 +2468,10 @@ public class QcConnectivityService extends ConnectivityService {
             mInetConditionChangeInFlight = false;
             // Don't do this - if we never sign in stay, grey
             //reportNetworkCondition(mActiveDefaultNetwork, 100);
+            updateNetworkSettings(thisNet);
+            updateTcpDelayedAckSettings(thisNet);
         }
         thisNet.setTeardownRequested(false);
-        updateNetworkSettings(thisNet);
         updateMtuSizeSettings(thisNet);
         handleConnectivityChange(newNetType, false);
         sendConnectedBroadcastDelayed(info, getConnectivityChangeDelay());
@@ -2924,6 +2926,120 @@ public class QcConnectivityService extends ConnectivityService {
             }
         } catch (IOException e) {
             loge("Can't set tcp buffer sizes:" + e);
+        }
+    }
+
+    /**
+     * [net.tcp.delack.wifi] and set them for system
+     * wide use
+     */
+    private void resetTcpDelayedAckSettings(NetworkStateTracker nt) {
+        String key1 = nt.getDefaultTcpUserConfigPropName();
+        String key2 = nt.getDefaultTcpDelayedAckPropName();
+
+        String defUserCfg = SystemProperties.get(key1);
+        String defDelAck = SystemProperties.get(key2);
+
+        if (TextUtils.isEmpty(defUserCfg) || defUserCfg.length() == 0) {
+            if (DBG) loge(key1+ " not found in system default properties");
+
+            // Setting to default values so we won't be stuck to previous values
+            // Disable user-overridden values to default
+            defUserCfg = "0";
+        }
+        setUserConfig(defUserCfg);
+
+        if(TextUtils.isEmpty(defDelAck) || defDelAck.length() == 0) {
+            if (DBG) loge(key2 + " not found in system default properties");
+
+            // Setting to default values so we won't be stuck to previous values
+            // Disable user-overridden values to default
+            defDelAck= "1";
+        }
+        setDelAckSize(defDelAck);
+    }
+
+    /**
+     * [net.tcp.delack.default] and set them for system
+     * wide use
+     */
+    private void updateTcpDelayedAckSettings(NetworkStateTracker nt) {
+        String key1 = nt.getTcpUserConfigPropName();
+        String key2 = nt.getTcpDelayedAckPropName();
+
+        String userCfg = SystemProperties.get(key1);
+        String delAck = SystemProperties.get(key2);
+
+        if (TextUtils.isEmpty(userCfg)) {
+            if (DBG) loge(key1 + " not found in system properties. Using defaults");
+
+            // Setting to default values so we won't be stuck to previous values
+            key1 = nt.getDefaultTcpUserConfigPropName();
+            userCfg = SystemProperties.get(key1);
+        }
+
+        if (TextUtils.isEmpty(delAck)) {
+            if (DBG) loge(key2 + " not found in system properties. Using defaults");
+
+            // Setting to default values so we won't be stuck to previous values
+            key2 = nt.getDefaultTcpDelayedAckPropName();
+            delAck = SystemProperties.get(key2);
+        }
+
+        // Set values in kernel
+        if (userCfg.length() != 0) {
+            if (DBG) {
+                log("Setting TCP values: [" + userCfg
+                        + "] which comes from [" + key1 + "]");
+            }
+            setUserConfig(userCfg);
+        }
+
+        if (delAck.length() != 0) {
+            if (DBG) {
+                log("Setting TCP values: [" + delAck
+                        + "] which comes from [" + key2 + "]");
+            }
+            setDelAckSize(delAck);
+        }
+    }
+
+    /**
+     * Writes TCP delayed ACK sizes to /sys/net/ipv4/tcp_delack_seg]
+     *
+     */
+    private void setDelAckSize(String delAckSize) {
+        try {
+            final String mProcFile = "/sys/kernel/ipv4/tcp_delack_seg";
+            int delAck = Integer.parseInt(delAckSize);
+
+            if (delAck <= 0 || delAck > 60) {
+               if (DBG) loge(" delAck size is out of range, configuring to default");
+               delAck = 1;
+            }
+
+            FileUtils.stringToFile(mProcFile, delAckSize);
+        } catch (IOException e) {
+            loge("Can't set delayed ACK size:" + e);
+        }
+    }
+
+    /**
+     * Writes TCP user configuration flag to /sys/net/ipv4/tcp_use_usercfg]
+     *
+     */
+    private void setUserConfig(String userConfig) {
+        try {
+            int userCfg = Integer.parseInt(userConfig);
+            final String mProcFile = "/sys/kernel/ipv4/tcp_use_userconfig";
+
+            if (userCfg == 0 || userCfg == 1) {
+                FileUtils.stringToFile(mProcFile, userConfig);
+            } else {
+                loge("Invalid buffersize string: " + userConfig);
+            }
+        } catch (IOException e) {
+            loge("Can't set delayed ACK size:" + e);
         }
     }
 
@@ -3581,7 +3697,10 @@ public class QcConnectivityService extends ConnectivityService {
                     case HSM_HANDLE_SUBTYPE_CHANGED:
                     {
                         int type = msg.arg1;
-                        updateNetworkSettings(mNetTrackers[type]);
+                        if (mNetConfigs[type].isDefault()) {
+                            updateNetworkSettings(mNetTrackers[type]);
+                            updateTcpDelayedAckSettings(mNetTrackers[type]);
+                        }
                         break;
                     }
                     default:
@@ -3918,6 +4037,7 @@ public class QcConnectivityService extends ConnectivityService {
                         int type =  msg.arg1;
                         if (type == myDefaultNet) {
                             updateNetworkSettings(mNetTrackers[myDefaultNet]);
+                            updateTcpDelayedAckSettings(mNetTrackers[myDefaultNet]);
                         } else {
                             logd("ingoring subType change for other default net");
                         }
@@ -4028,6 +4148,7 @@ public class QcConnectivityService extends ConnectivityService {
                     // update the TCP params to new default net
                     // before announcing connectivity switch
                     updateNetworkSettings(mNetTrackers[myDefaultNet]);
+                    updateTcpDelayedAckSettings(mNetTrackers[myDefaultNet]);
                     if( resetConnections == 1 ) {
                         //reset all socket connections on wifi/mobile when it is no
                         //longer active default network
@@ -4226,6 +4347,7 @@ public class QcConnectivityService extends ConnectivityService {
                     // update the TCP params to the updated mActiveDefaultNetwork
                     // before sending broadcast
                     updateNetworkSettings(mNetTrackers[mActiveDefaultNetwork]);
+                    updateTcpDelayedAckSettings(mNetTrackers[mActiveDefaultNetwork]);
                     sendConnectedBroadcast(otherInfo);
                     return -1; // defer and transition to parent
                 }
@@ -4378,6 +4500,7 @@ public class QcConnectivityService extends ConnectivityService {
                 thisNet.setTeardownRequested(false);
                 if (type == myDefaultNet) {
                     updateNetworkSettings(thisNet);
+                    updateTcpDelayedAckSettings(thisNet);
                 }
                 // private handler
                 // do not do dnsconfig for other net type
