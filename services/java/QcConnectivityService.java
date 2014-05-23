@@ -3496,7 +3496,7 @@ public class QcConnectivityService extends ConnectivityService {
                         // any activity by applications trying to use this
                         // connection will fail until the provisioning network
                         // is enabled.
-                        for (RouteInfo r : lp.getRoutes()) {
+                        for (RouteInfo r : lp.getAllRoutes()) {
                             removeRoute(lp, r, TO_DEFAULT_TABLE);
                         }
                     } else if (state == NetworkInfo.State.DISCONNECTED) {
@@ -4777,7 +4777,7 @@ public class QcConnectivityService extends ConnectivityService {
                 LinkProperties lp = mCurrentLinkProperties[type];
                 if (lp == null) return;
 
-                for (RouteInfo r : lp.getRoutes()) {
+                for (RouteInfo r : lp.getAllRoutes()) {
                     if (r == null || r.isHostRoute()) continue;
                     if (r.getGateway() instanceof Inet6Address) {
                         addRoute(lp, r, 0, mRouteAttributes[type].getV6Metric());
@@ -4799,7 +4799,7 @@ public class QcConnectivityService extends ConnectivityService {
                     for (Integer type : mConnectedDefaultNetworks.getActiveDefaults()){
                         LinkProperties p = mCurrentLinkProperties[type.intValue()];
                         if (p == null ) continue;
-                        for (RouteInfo r : p.getRoutes()) {
+                        for (RouteInfo r : p.getAllRoutes()) {
                             if (r != null && r.isDefaultRoute()) {
                                 QcConnectivityService.this.removeRoute(p, r, TO_DEFAULT_TABLE);
                             }
@@ -4809,7 +4809,7 @@ public class QcConnectivityService extends ConnectivityService {
                     if (DBG) log("removing default routes for " + netType);
                     LinkProperties p = mCurrentLinkProperties[netType];
                     if (p == null) return;
-                    for (RouteInfo r : p.getRoutes()) {
+                    for (RouteInfo r : p.getAllRoutes()) {
                         if (r != null && r.isDefaultRoute()) {
                             QcConnectivityService.this.removeRoute(p, r, TO_DEFAULT_TABLE);
                         }
@@ -4988,7 +4988,7 @@ public class QcConnectivityService extends ConnectivityService {
                     InetAddress gw4Addr = null, gw6Addr = null;
                     String ifaceName = newLp.getInterfaceName();
                     if (! TextUtils.isEmpty(ifaceName)) {
-                        for (RouteInfo r : newLp.getRoutes()) {
+                        for (RouteInfo r : newLp.getAllRoutes()) {
                             if (! r.isDefaultRoute()) continue;
                             if (r.getGateway() instanceof Inet4Address)
                                 gw4Addr = r.getGateway();
