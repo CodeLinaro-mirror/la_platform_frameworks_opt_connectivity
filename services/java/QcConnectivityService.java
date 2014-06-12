@@ -2483,8 +2483,8 @@ public class QcConnectivityService extends ConnectivityService {
         } else {
            updateMtuSizeSettings(thisNet);
         }
-        thisNet.setTeardownRequested(false);
-        updateMtuSizeSettings(thisNet);
+        handleConnectivityChange(newNetType, false);
+        sendConnectedBroadcastDelayed(info, getConnectivityChangeDelay());
 
         // notify battery stats service about this network
         if (thisIface != null) {
