@@ -2176,6 +2176,7 @@ public class QcConnectivityService extends ConnectivityService {
                     log("tryFailover: set mActiveDefaultNetwork=-1, prevNetType=" + prevNetType);
                 }
                 mActiveDefaultNetwork = -1;
+                resetTcpDelayedAckSettings(mNetTrackers[prevNetType]);
             }
 
             // don't signal a reconnect for anything lower or equal priority than our
@@ -2475,9 +2476,15 @@ public class QcConnectivityService extends ConnectivityService {
             // Don't do this - if we never sign in stay, grey
             //reportNetworkCondition(mActiveDefaultNetwork, 100);
             updateNetworkSettings(thisNet);
+            updateTcpDelayedAckSettings(thisNet);
         }
         thisNet.setTeardownRequested(false);
-        updateMtuSizeSettings(thisNet);
+        if (ConnectivityManager.isNetworkTypeMobile(newNetType)) {
+          // Skip MTU update here. Let Radio implementation
+          // handle this.
+        } else {
+           updateMtuSizeSettings(thisNet);
+        }
         handleConnectivityChange(newNetType, false);
         sendConnectedBroadcastDelayed(info, getConnectivityChangeDelay());
 
@@ -2905,14 +2912,6 @@ public class QcConnectivityService extends ConnectivityService {
             }
             setBufferSize(bufferSizes);
         }
-        final String defaultRwndKey = "net.tcp.default_init_rwnd";
-        int defaultRwndValue = SystemProperties.getInt(defaultRwndKey, 0);
-        Integer rwndValue = Settings.Global.getInt(mContext.getContentResolver(),
-                Settings.Global.TCP_DEFAULT_INIT_RWND, defaultRwndValue);
-        final String sysctlKey = "sys.sysctl.tcp_def_init_rwnd";
-        if (rwndValue != 0) {
-            SystemProperties.set(sysctlKey, rwndValue.toString());
-        }
     }
 
     /**
@@ -2939,6 +2938,120 @@ public class QcConnectivityService extends ConnectivityService {
             }
         } catch (IOException e) {
             loge("Can't set tcp buffer sizes:" + e);
+        }
+    }
+
+    /**
+     * [net.tcp.delack.wifi] and set them for system
+     * wide use
+     */
+    private void resetTcpDelayedAckSettings(NetworkStateTracker nt) {
+        String key1 = nt.getDefaultTcpUserConfigPropName();
+        String key2 = nt.getDefaultTcpDelayedAckPropName();
+
+        String defUserCfg = SystemProperties.get(key1);
+        String defDelAck = SystemProperties.get(key2);
+
+        if (TextUtils.isEmpty(defUserCfg) || defUserCfg.length() == 0) {
+            if (DBG) loge(key1+ " not found in system default properties");
+
+            // Setting to default values so we won't be stuck to previous values
+            // Disable user-overridden values to default
+            defUserCfg = "0";
+        }
+        setUserConfig(defUserCfg);
+
+        if(TextUtils.isEmpty(defDelAck) || defDelAck.length() == 0) {
+            if (DBG) loge(key2 + " not found in system default properties");
+
+            // Setting to default values so we won't be stuck to previous values
+            // Disable user-overridden values to default
+            defDelAck= "1";
+        }
+        setDelAckSize(defDelAck);
+    }
+
+    /**
+     * [net.tcp.delack.default] and set them for system
+     * wide use
+     */
+    private void updateTcpDelayedAckSettings(NetworkStateTracker nt) {
+        String key1 = nt.getTcpUserConfigPropName();
+        String key2 = nt.getTcpDelayedAckPropName();
+
+        String userCfg = SystemProperties.get(key1);
+        String delAck = SystemProperties.get(key2);
+
+        if (TextUtils.isEmpty(userCfg)) {
+            if (DBG) loge(key1 + " not found in system properties. Using defaults");
+
+            // Setting to default values so we won't be stuck to previous values
+            key1 = nt.getDefaultTcpUserConfigPropName();
+            userCfg = SystemProperties.get(key1);
+        }
+
+        if (TextUtils.isEmpty(delAck)) {
+            if (DBG) loge(key2 + " not found in system properties. Using defaults");
+
+            // Setting to default values so we won't be stuck to previous values
+            key2 = nt.getDefaultTcpDelayedAckPropName();
+            delAck = SystemProperties.get(key2);
+        }
+
+        // Set values in kernel
+        if (userCfg.length() != 0) {
+            if (DBG) {
+                log("Setting TCP values: [" + userCfg
+                        + "] which comes from [" + key1 + "]");
+            }
+            setUserConfig(userCfg);
+        }
+
+        if (delAck.length() != 0) {
+            if (DBG) {
+                log("Setting TCP values: [" + delAck
+                        + "] which comes from [" + key2 + "]");
+            }
+            setDelAckSize(delAck);
+        }
+    }
+
+    /**
+     * Writes TCP delayed ACK sizes to /sys/net/ipv4/tcp_delack_seg]
+     *
+     */
+    private void setDelAckSize(String delAckSize) {
+        try {
+            final String mProcFile = "/sys/kernel/ipv4/tcp_delack_seg";
+            int delAck = Integer.parseInt(delAckSize);
+
+            if (delAck <= 0 || delAck > 60) {
+               if (DBG) loge(" delAck size is out of range, configuring to default");
+               delAck = 1;
+            }
+
+            FileUtils.stringToFile(mProcFile, delAckSize);
+        } catch (IOException e) {
+            loge("Can't set delayed ACK size:" + e);
+        }
+    }
+
+    /**
+     * Writes TCP user configuration flag to /sys/net/ipv4/tcp_use_usercfg]
+     *
+     */
+    private void setUserConfig(String userConfig) {
+        try {
+            int userCfg = Integer.parseInt(userConfig);
+            final String mProcFile = "/sys/kernel/ipv4/tcp_use_userconfig";
+
+            if (userCfg == 0 || userCfg == 1) {
+                FileUtils.stringToFile(mProcFile, userConfig);
+            } else {
+                loge("Invalid buffersize string: " + userConfig);
+            }
+        } catch (IOException e) {
+            loge("Can't set delayed ACK size:" + e);
         }
     }
 
@@ -3598,8 +3711,10 @@ public class QcConnectivityService extends ConnectivityService {
                     case HSM_HANDLE_SUBTYPE_CHANGED:
                     {
                         int type = msg.arg1;
-                        if (QcConnectivityService.this.mNetConfigs[type].isDefault())
+                        if (mNetConfigs[type].isDefault()) {
                             updateNetworkSettings(mNetTrackers[type]);
+                            updateTcpDelayedAckSettings(mNetTrackers[type]);
+                        }
                         break;
                     }
                     default:
@@ -3936,6 +4051,7 @@ public class QcConnectivityService extends ConnectivityService {
                         int type =  msg.arg1;
                         if (type == myDefaultNet) {
                             updateNetworkSettings(mNetTrackers[myDefaultNet]);
+                            updateTcpDelayedAckSettings(mNetTrackers[myDefaultNet]);
                         } else {
                             logd("ingoring subType change for other default net");
                         }
@@ -4046,6 +4162,7 @@ public class QcConnectivityService extends ConnectivityService {
                     // update the TCP params to new default net
                     // before announcing connectivity switch
                     updateNetworkSettings(mNetTrackers[myDefaultNet]);
+                    updateTcpDelayedAckSettings(mNetTrackers[myDefaultNet]);
                     if( resetConnections == 1 ) {
                         //reset all socket connections on wifi/mobile when it is no
                         //longer active default network
@@ -4248,6 +4365,7 @@ public class QcConnectivityService extends ConnectivityService {
                     QcConnectivityService.this.handleApplyDefaultProxy(
                             mNetTrackers[mActiveDefaultNetwork].getLinkProperties().getHttpProxy());
                     updateNetworkSettings(mNetTrackers[mActiveDefaultNetwork]);
+                    updateTcpDelayedAckSettings(mNetTrackers[mActiveDefaultNetwork]);
                     sendConnectedBroadcast(otherInfo);
                     return -1; // defer and transition to parent
                 }
@@ -4400,6 +4518,7 @@ public class QcConnectivityService extends ConnectivityService {
                 thisNet.setTeardownRequested(false);
                 if (type == myDefaultNet) {
                     updateNetworkSettings(thisNet);
+                    updateTcpDelayedAckSettings(thisNet);
                 }
                 // private handler
                 // do not do dnsconfig for other net type
@@ -5779,15 +5898,6 @@ public class QcConnectivityService extends ConnectivityService {
      */
     private static final int CMP_RESULT_CODE_PROVISIONING_NETWORK = 5;
 
-    /**
-     * The mobile network is provisioning
-     */
-
-    private static final int CMP_RESULT_CODE_IS_PROVISIONING = 6;
-
-    private AtomicBoolean mIsProvisioningNetwork = new AtomicBoolean(false);
-    private AtomicBoolean mIsStartingProvisioning = new AtomicBoolean(false);
-
     private AtomicBoolean mIsCheckingMobileProvisioning = new AtomicBoolean(false);
 
     @Override
@@ -5858,25 +5968,9 @@ public class QcConnectivityService extends ConnectivityService {
                                 setProvNotificationVisible(true,
                                         ConnectivityManager.TYPE_MOBILE_HIPRI, ni.getExtraInfo(),
                                         url);
-                                // Mark that we've got a provisioning network
-                                // and Disable Mobile Data until user actually
-                                // starts provisioning.
-                                mIsProvisioningNetwork.set(true);
-                                MobileDataStateTracker mdst = (MobileDataStateTracker)
-                                    mNetTrackers[ConnectivityManager.TYPE_MOBILE];
-                                mdst.setInternalDataEnable(false);
                             } else {
                                 if (DBG) log("CheckMp.onComplete: warm (no dns/tcp), no url");
                             }
-                            break;
-                        }
-                        case CMP_RESULT_CODE_IS_PROVISIONING: {
-                            // FIXME: Need to know when provisioning is done.
-                            // Probably we can check the completion status if
-                            // successful we're done if we "timedout" or still
-                            // connected to provisioning APN turn off data?
-                            if (DBG) log("CheckMp.onComplete: provisioning started");
-                            mIsStartingProvisioning.set(false);
                             break;
                         }
                         default: {
@@ -5973,12 +6067,6 @@ public class QcConnectivityService extends ConnectivityService {
             if (mCs.isNetworkSupported(ConnectivityManager.TYPE_MOBILE) == false) {
                 result = CMP_RESULT_CODE_NO_CONNECTION;
                 log("isMobileOk: X not mobile capable result=" + result);
-                return result;
-            }
-
-            if (mCs.mIsStartingProvisioning.get()) {
-                result = CMP_RESULT_CODE_IS_PROVISIONING;
-                log("isMobileOk: X is provisioning result=" + result);
                 return result;
             }
 
@@ -6300,13 +6388,14 @@ public class QcConnectivityService extends ConnectivityService {
 
         // If provisioning network handle as a special case,
         // otherwise launch browser with the intent directly.
-        if (mIsProvisioningNetwork.get()) {
-            if (DBG) log("handleMobileProvisioningAction: on prov network enable then launch");
+        NetworkInfo ni = getProvisioningNetworkInfo();
+        if ((ni != null) && ni.isConnectedToProvisioningNetwork()) {
+            if (DBG) log("handleMobileProvisioningAction: on provisioning network");
             MobileDataStateTracker mdst = (MobileDataStateTracker)
                     mNetTrackers[ConnectivityManager.TYPE_MOBILE];
             mdst.enableMobileProvisioning(url);
         } else {
-            if (DBG) log("handleMobileProvisioningAction: not prov network, launch browser directly");
+            if (DBG) log("handleMobileProvisioningAction: on default network");
             Intent newIntent = Intent.makeMainSelectorActivity(Intent.ACTION_MAIN,
                     Intent.CATEGORY_APP_BROWSER);
             newIntent.setData(Uri.parse(url));
