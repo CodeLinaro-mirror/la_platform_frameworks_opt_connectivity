@@ -2474,10 +2474,15 @@ public class QcConnectivityService extends ConnectivityService {
             mInetConditionChangeInFlight = false;
             // Don't do this - if we never sign in stay, grey
             //reportNetworkCondition(mActiveDefaultNetwork, 100);
-            updateNetworkSettings(thisNet);
         }
         thisNet.setTeardownRequested(false);
-        updateMtuSizeSettings(thisNet);
+        updateNetworkSettings(thisNet);
+        if (ConnectivityManager.isNetworkTypeMobile(newNetType)) {
+          // Skip MTU update here. Let Radio implementation
+          // handle this.
+        } else {
+           updateMtuSizeSettings(thisNet);
+        }
         handleConnectivityChange(newNetType, false);
         sendConnectedBroadcastDelayed(info, getConnectivityChangeDelay());
 
@@ -2904,14 +2909,6 @@ public class QcConnectivityService extends ConnectivityService {
                         + "] which comes from [" + key + "]");
             }
             setBufferSize(bufferSizes);
-        }
-        final String defaultRwndKey = "net.tcp.default_init_rwnd";
-        int defaultRwndValue = SystemProperties.getInt(defaultRwndKey, 0);
-        Integer rwndValue = Settings.Global.getInt(mContext.getContentResolver(),
-                Settings.Global.TCP_DEFAULT_INIT_RWND, defaultRwndValue);
-        final String sysctlKey = "sys.sysctl.tcp_def_init_rwnd";
-        if (rwndValue != 0) {
-            SystemProperties.set(sysctlKey, rwndValue.toString());
         }
     }
 
@@ -3598,8 +3595,7 @@ public class QcConnectivityService extends ConnectivityService {
                     case HSM_HANDLE_SUBTYPE_CHANGED:
                     {
                         int type = msg.arg1;
-                        if (QcConnectivityService.this.mNetConfigs[type].isDefault())
-                            updateNetworkSettings(mNetTrackers[type]);
+                        updateNetworkSettings(mNetTrackers[type]);
                         break;
                     }
                     default:
@@ -5361,7 +5357,8 @@ public class QcConnectivityService extends ConnectivityService {
             int user = UserHandle.getUserId(Binder.getCallingUid());
             if (ConnectivityManager.isNetworkTypeValid(type) && mNetTrackers[type] != null) {
                 synchronized(mVpns) {
-                    mVpns.get(user).protect(socket);
+                    mVpns.get(user).protect(socket,
+                            mNetTrackers[type].getLinkProperties().getInterfaceName());
                 }
                 return true;
             }
@@ -5599,7 +5596,7 @@ public class QcConnectivityService extends ConnectivityService {
                 boolean forwardDns) {
             try {
                 mNetd.clearUidRangeRoute(interfaze, uidStart, uidEnd);
-                if (forwardDns) mNetd.clearDnsInterfaceForUidRange(interfaze, uidStart, uidEnd);
+                if (forwardDns) mNetd.clearDnsInterfaceForUidRange(uidStart, uidEnd);
             } catch (RemoteException e) {
             }
 
@@ -5779,15 +5776,6 @@ public class QcConnectivityService extends ConnectivityService {
      */
     private static final int CMP_RESULT_CODE_PROVISIONING_NETWORK = 5;
 
-    /**
-     * The mobile network is provisioning
-     */
-
-    private static final int CMP_RESULT_CODE_IS_PROVISIONING = 6;
-
-    private AtomicBoolean mIsProvisioningNetwork = new AtomicBoolean(false);
-    private AtomicBoolean mIsStartingProvisioning = new AtomicBoolean(false);
-
     private AtomicBoolean mIsCheckingMobileProvisioning = new AtomicBoolean(false);
 
     @Override
@@ -5858,25 +5846,9 @@ public class QcConnectivityService extends ConnectivityService {
                                 setProvNotificationVisible(true,
                                         ConnectivityManager.TYPE_MOBILE_HIPRI, ni.getExtraInfo(),
                                         url);
-                                // Mark that we've got a provisioning network
-                                // and Disable Mobile Data until user actually
-                                // starts provisioning.
-                                mIsProvisioningNetwork.set(true);
-                                MobileDataStateTracker mdst = (MobileDataStateTracker)
-                                    mNetTrackers[ConnectivityManager.TYPE_MOBILE];
-                                mdst.setInternalDataEnable(false);
                             } else {
                                 if (DBG) log("CheckMp.onComplete: warm (no dns/tcp), no url");
                             }
-                            break;
-                        }
-                        case CMP_RESULT_CODE_IS_PROVISIONING: {
-                            // FIXME: Need to know when provisioning is done.
-                            // Probably we can check the completion status if
-                            // successful we're done if we "timedout" or still
-                            // connected to provisioning APN turn off data?
-                            if (DBG) log("CheckMp.onComplete: provisioning started");
-                            mIsStartingProvisioning.set(false);
                             break;
                         }
                         default: {
@@ -5973,12 +5945,6 @@ public class QcConnectivityService extends ConnectivityService {
             if (mCs.isNetworkSupported(ConnectivityManager.TYPE_MOBILE) == false) {
                 result = CMP_RESULT_CODE_NO_CONNECTION;
                 log("isMobileOk: X not mobile capable result=" + result);
-                return result;
-            }
-
-            if (mCs.mIsStartingProvisioning.get()) {
-                result = CMP_RESULT_CODE_IS_PROVISIONING;
-                log("isMobileOk: X is provisioning result=" + result);
                 return result;
             }
 
@@ -6300,13 +6266,14 @@ public class QcConnectivityService extends ConnectivityService {
 
         // If provisioning network handle as a special case,
         // otherwise launch browser with the intent directly.
-        if (mIsProvisioningNetwork.get()) {
-            if (DBG) log("handleMobileProvisioningAction: on prov network enable then launch");
+        NetworkInfo ni = getProvisioningNetworkInfo();
+        if ((ni != null) && ni.isConnectedToProvisioningNetwork()) {
+            if (DBG) log("handleMobileProvisioningAction: on provisioning network");
             MobileDataStateTracker mdst = (MobileDataStateTracker)
                     mNetTrackers[ConnectivityManager.TYPE_MOBILE];
             mdst.enableMobileProvisioning(url);
         } else {
-            if (DBG) log("handleMobileProvisioningAction: not prov network, launch browser directly");
+            if (DBG) log("handleMobileProvisioningAction: on default network");
             Intent newIntent = Intent.makeMainSelectorActivity(Intent.ACTION_MAIN,
                     Intent.CATEGORY_APP_BROWSER);
             newIntent.setData(Uri.parse(url));
