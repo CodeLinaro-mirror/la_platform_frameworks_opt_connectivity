@@ -1848,18 +1848,21 @@ public class QcConnectivityService extends ConnectivityService {
             if (toDefaultTable) {
                 synchronized (mRoutesLock) {
                     mAddedRoutes.remove(r);
+                    LinkAddress dest = r.getDestination();
+                    if (mExemptAddresses.contains(dest)) {
+                        try {
+                            mNetd.clearHostExemption(dest);
+                            mExemptAddresses.remove(dest);
+                        } catch (Exception e) {
+                            if (VDBG) loge("removing exempt addr error: "+ e);
+                            return false;
+                        }
+                    }
                     if (mAddedRoutes.contains(r) == false) {
-                        if (VDBG) log("Removing " + r + " for interface " + ifaceName);
                         try {
                             mNetd.removeRoute(ifaceName, r);
-                            LinkAddress dest = r.getDestination();
-                            if (mExemptAddresses.contains(dest)) {
-                                mNetd.clearHostExemption(dest);
-                                mExemptAddresses.remove(dest);
-                            }
                         } catch (Exception e) {
-                            // never crash - catch them all
-                            if (VDBG) loge("Exception trying to remove a route: " + e);
+                            if (VDBG) loge("removing default route error: "+ e);
                             return false;
                         }
                     } else {
@@ -5942,7 +5945,7 @@ public class QcConnectivityService extends ConnectivityService {
             // Start off with mobile notification off
             setProvNotificationVisible(false, ConnectivityManager.TYPE_MOBILE_HIPRI, null, null);
 
-            CheckMp checkMp = new CheckMp(mContext, this);
+            CheckMp checkMp = new CheckMp(mContext, this, mNetd);
             CheckMp.CallBack cb = new CheckMp.CallBack() {
                 @Override
                 void onComplete(Integer result) {
@@ -6027,6 +6030,7 @@ public class QcConnectivityService extends ConnectivityService {
         private static final int SOCKET_TIMEOUT_MS = 5000;
         private Context mContext;
         private QcConnectivityService mCs;
+        private INetworkManagementService mNMS;
         private TelephonyManager mTm;
         private Params mParams;
 
@@ -6059,9 +6063,10 @@ public class QcConnectivityService extends ConnectivityService {
             abstract void onComplete(Integer result);
         }
 
-        public CheckMp(Context context, QcConnectivityService cs) {
+        public CheckMp(Context context, QcConnectivityService cs, INetworkManagementService netd) {
             mContext = context;
             mCs = cs;
+            mNMS = netd;
 
             // Setup access to TelephonyService we'll be using.
             mTm = (TelephonyManager) mContext.getSystemService(
@@ -6121,6 +6126,8 @@ public class QcConnectivityService extends ConnectivityService {
                 log("isMobileOk: X default || hipri is provisioning result=" + result);
                 return result;
             }
+            final ArrayList<InetAddress> hostAddresses =
+                                new ArrayList<InetAddress>();
 
             try {
                 // Continue trying to connect until time has run out
@@ -6253,6 +6260,8 @@ public class QcConnectivityService extends ConnectivityService {
                                 continue;
                             }
 
+                            hostAddresses.add(hostAddr);
+
                             // Rewrite the url to have numeric address to use the specific route.
                             // Add a pointless random query param to fool proxies into not caching.
                             URL newUrl = new URL(orgUri.getScheme(),
@@ -6335,6 +6344,20 @@ public class QcConnectivityService extends ConnectivityService {
                         }
                         sleep(1);
                         continue;
+                    }
+                }
+                for (InetAddress addr: hostAddresses) {
+                    int prefixLen = 0;
+                    if (addr instanceof Inet4Address) {
+                        prefixLen = 32;
+                    } else {
+                        prefixLen = 128;
+                    }
+                    LinkAddress exemptAddr = new LinkAddress(addr,prefixLen);
+                    try {
+                        mNMS.clearHostExemption(exemptAddr);
+                    } catch (Exception e) {
+                        if (VDBG) loge("removing request exempt address  error: "+ e);
                     }
                 }
 
