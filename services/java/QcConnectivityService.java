@@ -82,6 +82,7 @@ import android.net.RouteInfo;
 import android.net.SamplingDataTracker;
 import android.net.Uri;
 import android.net.wifi.WifiStateTracker;
+import android.net.wifi.WifiDevice;
 import android.net.wimax.WimaxManagerConstants;
 import android.os.AsyncTask;
 import android.os.Binder;
@@ -5017,6 +5018,19 @@ public class QcConnectivityService extends ConnectivityService {
         } // end dualConnectivityState class
 
     } // end ConnectivityServiceHSM
+
+    /**
+     * Get the list of Stations connected to Hotspot.
+     *
+     * @return a list of {@link WifiDevice} objects.
+     */
+    public List<WifiDevice> getTetherConnectedSta() {
+        if (isTetheringSupported()) {
+            return mTethering.getTetherConnectedSta();
+        } else {
+            return null;
+        }
+    }
 
     // javadoc from interface
     @Override
