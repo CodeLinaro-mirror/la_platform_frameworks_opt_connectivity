@@ -34,7 +34,6 @@ import static android.net.ConnectivityManager.getNetworkTypeName;
 import static android.net.ConnectivityManager.isNetworkTypeValid;
 import static android.net.NetworkPolicyManager.RULE_ALLOW_ALL;
 import static android.net.NetworkPolicyManager.RULE_REJECT_METERED;
-
 import android.app.AlarmManager;
 import android.app.AppOpsManager;
 import android.app.Notification;
@@ -177,7 +176,8 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.Map;
 import java.util.Set;
 
-
+import android.provider.Settings.SettingNotFoundException;
+import android.telephony.MSimTelephonyManager;
 /**
  * @hide
  */
@@ -374,7 +374,7 @@ public class QcConnectivityService extends ConnectivityService {
     private String mNetTransitionWakeLockCausedBy = "";
     private int mNetTransitionWakeLockSerialNumber;
     private int mNetTransitionWakeLockTimeout;
-
+    private static final int DEFAULT_SUBSCRIPTION_UNKNOWN=-1;
     private InetAddress mDefaultDns;
 
     // Lock for protecting access to mAddedRoutes and mExemptAddresses
@@ -428,7 +428,8 @@ public class QcConnectivityService extends ConnectivityService {
     private AtomicInteger mEnableFailFastMobileDataTag = new AtomicInteger(0);
 
     TelephonyManager mTelephonyManager;
-
+    private MSimTelephonyManager mSimTelephonyManager;
+    private int mDefaultSubscription = DEFAULT_SUBSCRIPTION_UNKNOWN;
     // We only want one checkMobileProvisioning after booting.
     volatile boolean mFirstProvisioningCheckStarted = false;
 
@@ -559,7 +560,10 @@ public class QcConnectivityService extends ConnectivityService {
         mPolicyManager = checkNotNull(policyManager, "missing INetworkPolicyManager");
         mKeyStore = KeyStore.getInstance();
         mTelephonyManager = (TelephonyManager) mContext.getSystemService(Context.TELEPHONY_SERVICE);
-
+        mSimTelephonyManager=(MSimTelephonyManager) context.getSystemService(Context.MSIM_TELEPHONY_SERVICE);
+        if(mSimTelephonyManager!=null){
+           mDefaultSubscription =  mSimTelephonyManager.getDefaultSubscription();
+          }
         try {
             mPolicyManager.registerListener(mPolicyListener);
         } catch (RemoteException e) {
@@ -773,7 +777,94 @@ public class QcConnectivityService extends ConnectivityService {
         mContext.registerReceiver(mProvisioningReceiver, filter);
         mAppOpsManager = (AppOpsManager) context.getSystemService(Context.APP_OPS_SERVICE);
 
+        ContentResolver contentResolver = mContext.getContentResolver();
+        Uri multiSimUri = Settings.Global.getUriFor(Settings.Global.MULTI_SIM_DEFAULT_DATA_CALL_SUBSCRIPTION);
+        Uri tempDataUri = Settings.Global.getUriFor(Settings.Global.MULTI_SIM_DATA_CALL_SUBSCRIPTION);
+        contentResolver.registerContentObserver(multiSimUri, false, new MultiSimObserver(mHandler));
+        contentResolver.registerContentObserver(tempDataUri, false, new MultiSimObserver(mHandler));
+
+
+
         startCne();
+    }
+
+    private class MultiSimObserver extends ContentObserver{
+
+        public MultiSimObserver(Handler handler) {
+            super(handler);
+        }
+        @Override
+        public void onChange(boolean selfChange) {
+            super.onChange(selfChange);
+            onChange(selfChange,null);
+        }
+
+        @Override
+        public void onChange(boolean selfChange, Uri uri) {
+
+            int newDefaultSub = DEFAULT_SUBSCRIPTION_UNKNOWN;
+            int newPreferredSub = DEFAULT_SUBSCRIPTION_UNKNOWN;
+            NetworkInfo networkInfo;
+            try {
+                NetworkStateTracker networkTracker = mNetTrackers[ConnectivityManager.TYPE_MOBILE];
+                if (networkTracker != null) {
+                    if (mSimTelephonyManager != null && mSimTelephonyManager.isMultiSimEnabled()) {
+                        newDefaultSub = Settings.Global.getInt(mContext.getContentResolver(),
+                                Settings.Global.MULTI_SIM_DEFAULT_DATA_CALL_SUBSCRIPTION);
+                        newPreferredSub = Settings.Global.getInt(mContext.getContentResolver(),
+                                Settings.Global.MULTI_SIM_DATA_CALL_SUBSCRIPTION);
+                        if (DBG)
+                            log("MultiSimObserver onChange event captured with oldDefaultSub "
+                                    + mDefaultSubscription + " changed default sub to "
+                                    + newDefaultSub);
+
+                        if (newDefaultSub != mDefaultSubscription) {
+                            if (DBG)
+                                log("MultiSimObserver onChange event: Manual DDS"
+                            +" switch requested teardown for sub requested "
+                                        + mDefaultSubscription);
+                            if (teardownForSubscription(networkTracker, mDefaultSubscription)) {
+                                networkTracker.reconnect(newDefaultSub);
+                            }
+                        }
+                        if (mSimTelephonyManager.getMultiSimConfiguration().toString()
+                                .equals("DSDS")) {
+                            if (newPreferredSub != mDefaultSubscription) {
+                                if (DBG)
+                                    log("MultiSimObserver onChange event: DSDS "
+                                +"teardown for sub requested"
+                                            + mDefaultSubscription
+                                            + " no reconnect for "
+                                            + newPreferredSub);
+                                if (teardownForSubscription(networkTracker, mDefaultSubscription)) {
+                                    if (DBG)
+                                        log("MultiSimObserver onChange event: teardown successfull");
+                                    // networkTracker.reconnect(newDefaultSub);
+                                }
+                            } else if (newPreferredSub == mDefaultSubscription) {
+                                if (DBG)
+                                    log("MultiSimObserver onChange event: reconnect default sub "
+                                            + mDefaultSubscription
+                                            + "  network state "
+                                            + networkTracker.getNetworkInfo(mDefaultSubscription)
+                                                    .getState());
+                                if (networkTracker.getNetworkInfo(mDefaultSubscription).getState()
+                                        == NetworkInfo.State.DISCONNECTED) {
+                                    networkTracker.reconnect(mDefaultSubscription);
+                                }
+                            }
+                        }
+                        networkTracker = null;
+                        mDefaultSubscription = newDefaultSub;
+                    }
+                }
+            } catch (SettingNotFoundException e) {
+                if (DBG)
+                    log("MULTI_SIM_DEFAULT_DATA_CALL_SUBSCRIPTION not found in settings manager");
+                e.printStackTrace();
+            }
+        }
+
     }
 
     /**
@@ -990,6 +1081,15 @@ public class QcConnectivityService extends ConnectivityService {
         }
     }
 
+    private boolean teardownForSubscription(NetworkStateTracker netTracker,int subId) {
+        if (netTracker.teardown(subId)) {
+            netTracker.setTeardownRequested(true);
+            return true;
+        } else {
+            return false;
+        }
+    }
+
     /**
      * Check if UID should be blocked from using the network represented by the
      * given {@link NetworkStateTracker}.
@@ -1036,6 +1136,23 @@ public class QcConnectivityService extends ConnectivityService {
                     info.getType() == TYPE_WIFI) {
                 info.setDetailedState(DetailedState.VERIFYING_POOR_LINK, null, null);
             }
+        }
+        return info;
+    }
+
+    /**
+     * Return a filtered {@link NetworkInfo} for a subscription, potentially marked
+     * {@link DetailedState#BLOCKED} based on
+     * {@link #isNetworkBlocked(NetworkStateTracker, int)}.
+     */
+    private NetworkInfo getFilteredNetworkInfoForSubscription(NetworkStateTracker tracker, int uid, int subId) {
+        NetworkInfo info = tracker.getNetworkInfo(subId);
+        if (isNetworkBlocked(tracker, uid)) {
+            info = new NetworkInfo(info);
+            info.setDetailedState(DetailedState.BLOCKED, null, null);
+        }
+        if (mLockdownTracker != null) {
+            info = mLockdownTracker.augmentNetworkInfo(info);
         }
         return info;
     }
@@ -1118,12 +1235,30 @@ public class QcConnectivityService extends ConnectivityService {
         return getNetworkInfo(networkType, uid);
     }
 
+    @Override
+    public NetworkInfo getNetworkInfoForSubscription(int networkType, int subId) {
+        enforceAccessPermission();
+        final int uid = Binder.getCallingUid();
+        return getNetworkInfoForSubscription(networkType, uid, subId);
+    }
+
     private NetworkInfo getNetworkInfo(int networkType, int uid) {
         NetworkInfo info = null;
         if (isNetworkTypeValid(networkType)) {
             final NetworkStateTracker tracker = mNetTrackers[networkType];
             if (tracker != null) {
                 info = getFilteredNetworkInfo(tracker, uid);
+            }
+        }
+        return info;
+    }
+
+    private NetworkInfo getNetworkInfoForSubscription(int networkType, int uid, int subId) {
+        NetworkInfo info = null;
+        if (isNetworkTypeValid(networkType)) {
+            final NetworkStateTracker tracker = mNetTrackers[networkType];
+            if (tracker != null) {
+                info = getFilteredNetworkInfoForSubscription(tracker, uid, subId);
             }
         }
         return info;
@@ -1285,6 +1420,7 @@ public class QcConnectivityService extends ConnectivityService {
         IBinder mBinder;
         int mPid;
         int mUid;
+        int msubId=DEFAULT_SUBSCRIPTION_UNKNOWN;
         long mCreateTime;
 
         FeatureUser(int type, String feature, IBinder binder) {
@@ -1295,6 +1431,23 @@ public class QcConnectivityService extends ConnectivityService {
             mPid = getCallingPid();
             mUid = getCallingUid();
             mCreateTime = System.currentTimeMillis();
+
+            try {
+                mBinder.linkToDeath(this, 0);
+            } catch (RemoteException e) {
+                binderDied();
+            }
+        }
+
+        FeatureUser(int type, String feature, int subId, IBinder binder) {
+            super();
+            mNetworkType = type;
+            mFeature = feature;
+            mBinder = binder;
+            mPid = getCallingPid();
+            mUid = getCallingUid();
+            mCreateTime = System.currentTimeMillis();
+            msubId=subId;
 
             try {
                 mBinder.linkToDeath(this, 0);
@@ -1329,9 +1482,31 @@ public class QcConnectivityService extends ConnectivityService {
             return isSameUser(u.mPid, u.mUid, u.mNetworkType, u.mFeature);
         }
 
+        public boolean isSameUserForSubscription(FeatureUser u) {
+            if (u == null) return false;
+            return isSameUser(u.mPid, u.mUid, u.mNetworkType, u.mFeature, u.msubId);
+        }
+
         public boolean isSameUser(int pid, int uid, int networkType, String feature) {
             if ((mPid == pid) && (mUid == uid) && (mNetworkType == networkType) &&
                 TextUtils.equals(mFeature, feature)) {
+                return true;
+            }
+            return false;
+        }
+
+        public boolean isFeatureActiveOnOtherSub(FeatureUser u){
+            if ((mPid == u.mPid) && (mUid == u.mUid) && (mNetworkType == u.mNetworkType) &&
+                    TextUtils.equals(mFeature, u.mFeature) && msubId!=u.msubId) {
+
+                    return true;
+                }
+                return false;
+        }
+        public boolean isSameUser(int pid, int uid, int networkType, String feature, int subId) {
+            if ((mPid == pid) && (mUid == uid) && (mNetworkType == networkType) &&
+                TextUtils.equals(mFeature, feature) && msubId==subId) {
+
                 return true;
             }
             return false;
@@ -1351,6 +1526,8 @@ public class QcConnectivityService extends ConnectivityService {
         if (DBG) {
             startTime = SystemClock.elapsedRealtime();
         }
+        log("startUsingNetworkFeature for net " + networkType + ": " + feature + ", uid="
+                + Binder.getCallingUid());
         if (VDBG) {
             log("startUsingNetworkFeature for net " + networkType + ": " + feature + ", uid="
                     + Binder.getCallingUid());
@@ -1494,6 +1671,208 @@ public class QcConnectivityService extends ConnectivityService {
 
     // javadoc from interface
     @Override
+    public int startUsingNetworkFeatureForSubscription(int networkType, String feature, int subId,
+            IBinder binder) {
+        long startTime = 0;
+        if (DBG) {
+            startTime = SystemClock.elapsedRealtime();
+        }
+        if (DBG)
+            log("startUsingNetworkFeatureForSubscription for net " + networkType + ": " + feature
+                    + ", uid="
+                    + Binder.getCallingUid());
+        if (VDBG) {
+            log("startUsingNetworkFeatureForSubscription for net " + networkType + ": " + feature
+                    + ", uid="
+                    + Binder.getCallingUid());
+        }
+        enforceChangePermission();
+        try {
+            if (!ConnectivityManager.isNetworkTypeValid(networkType) ||
+                    mNetConfigs[networkType] == null) {
+                return PhoneConstants.APN_REQUEST_FAILED;
+            }
+
+            FeatureUser f = new FeatureUser(networkType, feature, subId, binder);
+
+            // TODO - move this into individual networktrackers
+            int usedNetworkType = convertFeatureToNetworkType(networkType, feature);
+            // covers the use case that no call other than TYPE_MOBILE_MMS be
+            // allowed on non DDS sub
+            if (mSimTelephonyManager != null) {
+                if (usedNetworkType != ConnectivityManager.TYPE_MOBILE_MMS
+                        && subId != mSimTelephonyManager.getDefaultSubscription()) {
+                    if (DBG)
+                        log("startUsingNetworkFeatureForSubscription Only MMS call"
+                    +" is allowed on non DDS sub. APN_REQUEST_FAILED for networkType "
+                                + usedNetworkType);
+                    return PhoneConstants.APN_REQUEST_FAILED;
+                }
+            }
+            if (mLockdownEnabled) {
+                // Since carrier APNs usually aren't available from VPN
+                // endpoint, mark them as unavailable.
+                return PhoneConstants.APN_TYPE_NOT_AVAILABLE;
+            }
+
+            if (mProtectedNetworks.contains(usedNetworkType)) {
+                enforceConnectivityInternalPermission();
+            }
+
+            // if UID is restricted, don't allow them to bring up metered APNs
+            final boolean networkMetered = isNetworkMeteredUnchecked(usedNetworkType);
+            final int uidRules;
+            synchronized (mRulesLock) {
+                uidRules = mUidRules.get(Binder.getCallingUid(), RULE_ALLOW_ALL);
+            }
+            if (networkMetered && (uidRules & RULE_REJECT_METERED) != 0) {
+                return PhoneConstants.APN_REQUEST_FAILED;
+            }
+
+            NetworkStateTracker network = mNetTrackers[usedNetworkType];
+            if (network != null) {
+                Integer currentPid = new Integer(getCallingPid());
+                if (usedNetworkType != networkType) {
+                    NetworkInfo ni = network.getNetworkInfo(subId);
+
+                    if (ni.isAvailable() == false) {
+                        if (!TextUtils.equals(feature, Phone.FEATURE_ENABLE_DUN_ALWAYS)) {
+                            if (DBG)
+                                log("special network not available ni=" + ni.getTypeName());
+                            return PhoneConstants.APN_TYPE_NOT_AVAILABLE;
+                        } else {
+                            // else make the attempt anyway - probably giving
+                            // REQUEST_STARTED below
+                            if (DBG) {
+                                log("special network not available, but try anyway ni=" +
+                                        ni.getTypeName());
+                            }
+                        }
+                    }
+
+                    int restoreTimer = getRestoreDefaultNetworkDelay(usedNetworkType);
+
+                    synchronized (this) {
+                        boolean addToList = true;
+                        if (restoreTimer < 0) {
+                            // In case there is no timer is specified for the
+                            // feature,
+                            // make sure we don't add duplicate entry with same
+                            // sub and same request.
+                            for (FeatureUser u : mFeatureUsers) {
+                                if (u.isSameUserForSubscription(f)) {
+                                    // Duplicate user is found. Do not add.
+                                    addToList = false;
+                                    break;
+                                }
+                                // Use case: Only TYPE_MOBILE_MMS call be active
+                                if (u.isFeatureActiveOnOtherSub(f)) {
+                                    if (DBG)
+                                        log("Feature is already running on another sub. APN_REQUEST_FAILED"
+                                    +" for networkType "
+                                                + u.mNetworkType);
+                                    return PhoneConstants.APN_REQUEST_FAILED;
+                                }
+                            }
+                        }
+
+                        if (addToList)
+                            mFeatureUsers.add(f);
+                        if (!mNetRequestersPids[usedNetworkType].contains(currentPid)) {
+                            // this gets used for per-pid dns when connected
+                            mNetRequestersPids[usedNetworkType].add(currentPid);
+                        }
+                    }
+
+                    if (restoreTimer >= 0) {
+                        mHandler.sendMessageDelayed(mHandler.obtainMessage(
+                                EVENT_RESTORE_DEFAULT_NETWORK, f), restoreTimer);
+                    }
+
+                    if (DBG)
+                        log("startUsingNetworkFeatureForSubscription for sub " + subId
+                                + " isconnectingorConnected " + ni.isConnectedOrConnecting()
+                                + " teardownrequested " + network.isTeardownRequested(subId)
+                                + " connected= " + ni.isConnected());
+                    if ((ni.isConnectedOrConnecting() == true) &&
+                            !network.isTeardownRequested(subId)) {
+                        if (ni.isConnected() == true) {
+                            final long token = Binder.clearCallingIdentity();
+                            try {
+                                // add the pid-specific dns
+                                handleDnsConfigurationChange(usedNetworkType);
+                                if (VDBG)
+                                    log("special network already active");
+                            } finally {
+                                Binder.restoreCallingIdentity(token);
+                            }
+                            if (DBG)
+                                log("startUsingNetworkFeatureForSubscription return"
+                            +" PhoneConstants.APN_ALREADY_ACTIVE ");
+                            return PhoneConstants.APN_ALREADY_ACTIVE;
+                        }
+                        if (VDBG)
+                            log("special network already connecting");
+                        if (DBG)
+                            log("startUsingNetworkFeatureForSubscription return"
+                        +" PhoneConstants.APN_REQUEST_STARTED ");
+                        return PhoneConstants.APN_REQUEST_STARTED;
+                    }
+
+                    // check if the radio in play can make another contact
+                    // assume if cannot for now
+
+                    if (DBG) {
+                        log("startUsingNetworkFeature reconnecting to " + networkType + ": " +
+                                feature);
+                    }
+                    if (network.reconnect(subId)) {
+                        if (DBG)
+                            log("startUsingNetworkFeatureForSubscription X: "
+                        +"return APN_REQUEST_STARTED for sub "
+                                    + subId);
+                        return PhoneConstants.APN_REQUEST_STARTED;
+                    } else {
+                        if (DBG)
+                            log("startUsingNetworkFeatureForSubscription X: "
+                        +"return APN_REQUEST_FAILED");
+                        return PhoneConstants.APN_REQUEST_FAILED;
+                    }
+                } else {
+                    // need to remember this unsupported request so we respond
+                    // appropriately on stop
+                    synchronized (this) {
+                        mFeatureUsers.add(f);
+                        if (!mNetRequestersPids[usedNetworkType].contains(currentPid)) {
+                            // this gets used for per-pid dns when connected
+                            mNetRequestersPids[usedNetworkType].add(currentPid);
+                        }
+                    }
+                    if (DBG)
+                        log("startUsingNetworkFeatureForSubscription X: "
+                    +"return -1 unsupported feature.");
+                    return -1;
+                }
+            }
+            if (DBG)
+                log("startUsingNetworkFeatureForSubscription X: return APN_TYPE_NOT_AVAILABLE");
+            return PhoneConstants.APN_TYPE_NOT_AVAILABLE;
+        } finally {
+            if (DBG) {
+                final long execTime = SystemClock.elapsedRealtime() - startTime;
+                if (execTime > 250) {
+                    loge("startUsingNetworkFeatureForSubscription took too long: " + execTime
+                            + "ms");
+                } else {
+                    if (VDBG)
+                        log("startUsingNetworkFeatureForSubscription took " + execTime + "ms");
+                }
+            }
+        }
+    }
+
+    // javadoc from interface
+    @Override
     public int stopUsingNetworkFeature(int networkType, String feature) {
         enforceChangePermission();
 
@@ -1519,6 +1898,38 @@ public class QcConnectivityService extends ConnectivityService {
         } else {
             // none found!
             if (VDBG) log("stopUsingNetworkFeature: X not a live request, ignoring");
+            return 1;
+        }
+    }
+
+    @Override
+    public int stopUsingNetworkFeatureForSubscription(int networkType, String feature, int subId) {
+        enforceChangePermission();
+
+        int pid = getCallingPid();
+        int uid = getCallingUid();
+
+        FeatureUser u = null;
+        boolean found = false;
+
+        synchronized (this) {
+            for (FeatureUser x : mFeatureUsers) {
+                if (x.isSameUser(pid, uid, networkType, feature, subId)) {
+                    u = x;
+                    found = true;
+                    break;
+                }
+            }
+        }
+        if (found && u != null) {
+            if (VDBG)
+                log("stopUsingNetworkFeature: X");
+            // stop regardless of how many other time this proc had called start
+            return stopUsingNetworkFeatureForSubscription(u, true, subId);
+        } else {
+            // none found!
+            if (VDBG)
+                log("stopUsingNetworkFeature: X not a live request, ignoring");
             return 1;
         }
     }
@@ -1616,6 +2027,110 @@ public class QcConnectivityService extends ConnectivityService {
                 log("stopUsingNetworkFeature: teardown net " + networkType + ": " + feature);
             }
             tracker.teardown();
+            return 1;
+        } else {
+            return -1;
+        }
+    }
+
+    private int stopUsingNetworkFeatureForSubscription(FeatureUser u, boolean ignoreDups, int subId) {
+        int networkType = u.mNetworkType;
+        String feature = u.mFeature;
+        int pid = u.mPid;
+        int uid = u.mUid;
+
+        NetworkStateTracker tracker = null;
+        boolean callTeardown = false; // used to carry our decision outside of
+                                      // sync block
+
+        if (VDBG) {
+            log("stopUsingNetworkFeature: net " + networkType + ": " + feature);
+        }
+
+        if (!ConnectivityManager.isNetworkTypeValid(networkType)) {
+            if (DBG) {
+                log("stopUsingNetworkFeature: net " + networkType + ": " + feature +
+                        ", net is invalid");
+            }
+            return -1;
+        }
+
+        // need to link the mFeatureUsers list with the mNetRequestersPids state
+        // in this
+        // sync block
+        synchronized (this) {
+            // check if this process still has an outstanding start request
+            if (!mFeatureUsers.contains(u)) {
+                if (VDBG) {
+                    log("stopUsingNetworkFeature: this process has no outstanding requests" +
+                            ", ignoring");
+                }
+                return 1;
+            }
+            u.unlinkDeathRecipient();
+            mFeatureUsers.remove(mFeatureUsers.indexOf(u));
+            // If we care about duplicate requests, check for that here.
+            //
+            // This is done to support the extension of a request - the app
+            // can request we start the network feature again and renew the
+            // auto-shutoff delay. Normal "stop" calls from the app though
+            // do not pay attention to duplicate requests - in effect the
+            // API does not refcount and a single stop will counter multiple
+            // starts.
+            if (ignoreDups == false) {
+                for (FeatureUser x : mFeatureUsers) {
+                    if (x.isSameUserForSubscription(u)) {
+                        if (VDBG)
+                            log("stopUsingNetworkFeature: dup is found, ignoring");
+                        return 1;
+                    }
+                }
+            }
+
+            // TODO - move to individual network trackers
+            int usedNetworkType = convertFeatureToNetworkType(networkType, feature);
+
+            tracker = mNetTrackers[usedNetworkType];
+            if (tracker == null) {
+                if (DBG) {
+                    log("stopUsingNetworkFeature: net " + networkType + ": " + feature +
+                            " no known tracker for used net type " + usedNetworkType);
+                }
+                return -1;
+            }
+            if (usedNetworkType != networkType) {
+                Integer currentPid = new Integer(pid);
+                mNetRequestersPids[usedNetworkType].remove(currentPid);
+
+                final long token = Binder.clearCallingIdentity();
+                try {
+                    reassessPidDns(pid, true);
+                } finally {
+                    Binder.restoreCallingIdentity(token);
+                }
+                flushVmDnsCache();
+                if (mNetRequestersPids[usedNetworkType].size() != 0) {
+                    if (VDBG) {
+                        log("stopUsingNetworkFeature: net " + networkType + ": " + feature +
+                                " others still using it");
+                    }
+                    return 1;
+                }
+                callTeardown = true;
+            } else {
+                if (DBG) {
+                    log("stopUsingNetworkFeature: net " + networkType + ": " + feature +
+                            " not a known feature - dropping");
+                }
+            }
+        }
+
+        if (callTeardown) {
+            if (DBG) {
+                log("stopUsingNetworkFeature: teardown net " + networkType + ": " + feature
+                        + " for sub " + subId);
+            }
+            tracker.teardown(subId);
             return 1;
         } else {
             return -1;
@@ -1728,7 +2243,7 @@ public class QcConnectivityService extends ConnectivityService {
             return false;
         }
         NetworkStateTracker tracker = mNetTrackers[networkType];
-        DetailedState netState = tracker.getNetworkInfo().getDetailedState();
+        DetailedState netState = getNetworkInfoForMultiSim(tracker).getDetailedState();
 
         if (tracker == null || (netState != DetailedState.CONNECTED &&
                 netState != DetailedState.CAPTIVE_PORTAL_CHECK) ||
@@ -1748,6 +2263,23 @@ public class QcConnectivityService extends ConnectivityService {
         } finally {
             Binder.restoreCallingIdentity(token);
         }
+    }
+
+    private NetworkInfo getNetworkInfoForMultiSim(NetworkStateTracker tracker) {
+        NetworkInfo newNetworkInfo=tracker.getNetworkInfo();
+        if(mSimTelephonyManager.isMultiSimEnabled()){
+            if(mSimTelephonyManager.getDefaultSubscription()
+                    ==mSimTelephonyManager.getPreferredDataSubscription()){
+                newNetworkInfo=tracker.
+                        getNetworkInfo(mSimTelephonyManager.getDefaultSubscription());
+            }else{
+                newNetworkInfo=tracker.
+                        getNetworkInfo(mSimTelephonyManager.getPreferredDataSubscription());
+            }
+        }
+
+        log("requestRouteToHostAddress:getNetworkInfoForMultiSim "+newNetworkInfo);
+        return newNetworkInfo;
     }
 
     private boolean addRoute(LinkProperties p, RouteInfo r, boolean toDefaultTable,
@@ -1987,12 +2519,49 @@ public class QcConnectivityService extends ConnectivityService {
                 (enabled ? ENABLED : DISABLED), 0));
     }
 
+    /**
+     * @see ConnectivityManager#setMobileDataEnabled(boolean)
+     */
+    @Override
+    public void setMobileDataEnabledOnSubscription(String callingPackage,
+            boolean enabled, int subId) {
+        enforceChangePermission();
+        if (DBG)
+            log("setMobileDataEnabled(" + enabled + ", subId= " + subId + ")");
+
+        AppOpsManager appOps = (AppOpsManager) mContext
+                .getSystemService(Context.APP_OPS_SERVICE);
+        int callingUid = Binder.getCallingUid();
+        if (appOps.noteOp(AppOpsManager.OP_DATA_CONNECT_CHANGE, callingUid,
+                callingPackage) != AppOpsManager.MODE_ALLOWED)
+            return;
+
+        mHandler.sendMessage(mHandler.obtainMessage(EVENT_SET_MOBILE_DATA,
+                (enabled ? ENABLED : DISABLED), subId));
+    }
+
     private void handleSetMobileData(boolean enabled) {
         if (mNetTrackers[ConnectivityManager.TYPE_MOBILE] != null) {
             if (VDBG) {
                 log(mNetTrackers[ConnectivityManager.TYPE_MOBILE].toString() + enabled);
             }
             mNetTrackers[ConnectivityManager.TYPE_MOBILE].setUserDataEnable(enabled);
+        }
+        if (mNetTrackers[ConnectivityManager.TYPE_WIMAX] != null) {
+            if (VDBG) {
+                log(mNetTrackers[ConnectivityManager.TYPE_WIMAX].toString() + enabled);
+            }
+            mNetTrackers[ConnectivityManager.TYPE_WIMAX].setUserDataEnable(enabled);
+        }
+    }
+
+    private void handleSetMobileData(boolean enabled, int subId) {
+        if (mNetTrackers[ConnectivityManager.TYPE_MOBILE] != null) {
+            if (VDBG) {
+                log("subId = "+subId+mNetTrackers[ConnectivityManager.TYPE_MOBILE].toString()
+                        + enabled);
+            }
+            mNetTrackers[ConnectivityManager.TYPE_MOBILE].setUserDataEnable(enabled, subId);
         }
         if (mNetTrackers[ConnectivityManager.TYPE_WIMAX] != null) {
             if (VDBG) {
@@ -2084,14 +2653,12 @@ public class QcConnectivityService extends ConnectivityService {
          * in accordance with network preference policies.
          */
         if (!mNetConfigs[prevNetType].isDefault()) {
-            synchronized(this) {
-                List<Integer> pids = mNetRequestersPids[prevNetType];
-                for (Integer pid : pids) {
-                    // will remove them because the net's no longer connected
-                    // need to do this now as only now do we know the pids and
-                    // can properly null things that are no longer referenced.
-                    reassessPidDns(pid.intValue(), false);
-                }
+            List<Integer> pids = mNetRequestersPids[prevNetType];
+            for (Integer pid : pids) {
+                // will remove them because the net's no longer connected
+                // need to do this now as only now do we know the pids and
+                // can properly null things that are no longer referenced.
+                reassessPidDns(pid.intValue(), false);
             }
         }
 
@@ -2240,7 +2807,9 @@ public class QcConnectivityService extends ConnectivityService {
         }
 
         Intent intent = new Intent(bcastType);
-        intent.putExtra(ConnectivityManager.EXTRA_NETWORK_INFO, new NetworkInfo(info));
+        NetworkInfo newinfo=new NetworkInfo(info);
+        log("makeGeneralIntent:NetwrokInfo "+newinfo);
+        intent.putExtra(ConnectivityManager.EXTRA_NETWORK_INFO, newinfo);
         intent.putExtra(ConnectivityManager.EXTRA_NETWORK_TYPE, info.getType());
         if (info.isFailover()) {
             intent.putExtra(ConnectivityManager.EXTRA_IS_FAILOVER, true);
@@ -2416,7 +2985,7 @@ public class QcConnectivityService extends ConnectivityService {
 
     private void handleConnect(NetworkInfo info) {
         final int newNetType = info.getType();
-
+        if (DBG)log("QcConnectivityService:NetworkInfo handleConnect "+ info);
         setupDataActivityTracking(newNetType);
 
         // snapshot isFailover, because sendConnectedBroadcast() resets it
@@ -2425,7 +2994,7 @@ public class QcConnectivityService extends ConnectivityService {
         final String thisIface = thisNet.getLinkProperties().getInterfaceName();
 
         if (VDBG) {
-            log("handleConnect: E newNetType=" + newNetType + " thisIface=" + thisIface
+            if (DBG) log("handleConnect: E newNetType=" + newNetType + " thisIface=" + thisIface
                     + " isFailover" + isFailover);
         }
 
@@ -2487,6 +3056,7 @@ public class QcConnectivityService extends ConnectivityService {
            updateMtuSizeSettings(thisNet);
         }
         handleConnectivityChange(newNetType, false);
+        if (DBG) log("QcConnectivityService:NetworkInfo handleConnect:sendConnectedBroadcastDelayed "+ info);
         sendConnectedBroadcastDelayed(info, getConnectivityChangeDelay());
 
         // notify battery stats service about this network
@@ -2913,6 +3483,14 @@ public class QcConnectivityService extends ConnectivityService {
             }
             setBufferSize(bufferSizes);
         }
+        final String defaultRwndKey = "net.tcp.default_init_rwnd";
+        int defaultRwndValue = SystemProperties.getInt(defaultRwndKey, 0);
+        Integer rwndValue = Settings.Global.getInt(mContext.getContentResolver(),
+                Settings.Global.TCP_DEFAULT_INIT_RWND, defaultRwndValue);
+        final String sysctlKey = "sys.sysctl.tcp_def_init_rwnd";
+        if (rwndValue != 0) {
+            SystemProperties.set(sysctlKey, rwndValue.toString());
+        }
     }
 
     /**
@@ -3164,14 +3742,12 @@ public class QcConnectivityService extends ConnectivityService {
                     if (DBG) loge("exception setting dns servers: " + e);
                 }
                 // set per-pid dns for attached secondary nets
-                synchronized(this) {
-                    List<Integer> pids = mNetRequestersPids[netType];
-                    for (Integer pid : pids) {
-                        try {
-                            mNetd.setDnsInterfaceForPid(p.getInterfaceName(), pid);
-                        } catch (Exception e) {
-                            Slog.e(TAG, "exception setting interface for pid: " + e);
-                        }
+                List<Integer> pids = mNetRequestersPids[netType];
+                for (Integer pid : pids) {
+                    try {
+                        mNetd.setDnsInterfaceForPid(p.getInterfaceName(), pid);
+                    } catch (Exception e) {
+                        Slog.e(TAG, "exception setting interface for pid: " + e);
                     }
                 }
             }
@@ -3437,10 +4013,15 @@ public class QcConnectivityService extends ConnectivityService {
                         getCurrentState().getName() + ".processMessage what=" + msg.what);
 
             NetworkInfo info;
+            int subscriptionId=DEFAULT_SUBSCRIPTION_UNKNOWN;
             switch (msg.what) {
                 case NetworkStateTracker.EVENT_STATE_CHANGED:
                 {
                     info = (NetworkInfo) msg.obj;
+                    //subscriptionId=msg.arg2;
+                    subscriptionId = info.getSubscription();
+                    if (DBG) log("QcConnectivityService EVENT_STATE_CHANGE subscriptionId "
+                                    +subscriptionId);
                     NetworkInfo.State state = info.getState();
 
                     if (VDBG || (state == NetworkInfo.State.CONNECTED) ||
@@ -3497,7 +4078,7 @@ public class QcConnectivityService extends ConnectivityService {
                         // any activity by applications trying to use this
                         // connection will fail until the provisioning network
                         // is enabled.
-                        for (RouteInfo r : lp.getAllRoutes()) {
+                        for (RouteInfo r : lp.getRoutes()) {
                             removeRoute(lp, r, TO_DEFAULT_TABLE);
                         }
                     } else if (state == NetworkInfo.State.DISCONNECTED) {
@@ -3580,7 +4161,8 @@ public class QcConnectivityService extends ConnectivityService {
                 case EVENT_SET_MOBILE_DATA:
                 {
                     boolean enabled = (msg.arg1 == ENABLED);
-                    handleSetMobileData(enabled);
+                    int subId = (int)msg.arg2;
+                    handleSetMobileData(enabled, subId);
                     break;
                 }
                 case EVENT_APPLY_GLOBAL_HTTP_PROXY:
@@ -3649,6 +4231,7 @@ public class QcConnectivityService extends ConnectivityService {
                      */
                     case HSM_HANDLE_CONNECT:
                         info = (NetworkInfo) msg.obj;
+                        if (DBG) log("QcConnectivityService:NetworkInfo HSM_HANDLE_CONNECT "+ info);
                         handleConnect(info);
                         break;
                     case HSM_HANDLE_DISCONNECT:
@@ -4307,14 +4890,12 @@ public class QcConnectivityService extends ConnectivityService {
                             if (DBG) loge("exception setting dns servers: " + e);
                         }
                         // set per-pid dns for attached secondary nets
-                        synchronized(this) {
-                            List<Integer> pids = mNetRequestersPids[netType];
-                            for (Integer pid : pids) {
-                                try {
-                                    mNetd.setDnsInterfaceForPid(p.getInterfaceName(), pid);
-                                } catch (Exception e) {
-                                    Slog.e(TAG, "exception setting interface for pid: " + e);
-                                }
+                        List<Integer> pids = mNetRequestersPids[netType];
+                        for (Integer pid : pids) {
+                            try {
+                                mNetd.setDnsInterfaceForPid(p.getInterfaceName(), pid);
+                            } catch (Exception e) {
+                                Slog.e(TAG, "exception setting interface for pid: " + e);
                             }
                         }
                     }
@@ -4778,7 +5359,7 @@ public class QcConnectivityService extends ConnectivityService {
                 LinkProperties lp = mCurrentLinkProperties[type];
                 if (lp == null) return;
 
-                for (RouteInfo r : lp.getAllRoutes()) {
+                for (RouteInfo r : lp.getRoutes()) {
                     if (r == null || r.isHostRoute()) continue;
                     if (r.getGateway() instanceof Inet6Address) {
                         addRoute(lp, r, 0, mRouteAttributes[type].getV6Metric());
@@ -4800,7 +5381,7 @@ public class QcConnectivityService extends ConnectivityService {
                     for (Integer type : mConnectedDefaultNetworks.getActiveDefaults()){
                         LinkProperties p = mCurrentLinkProperties[type.intValue()];
                         if (p == null ) continue;
-                        for (RouteInfo r : p.getAllRoutes()) {
+                        for (RouteInfo r : p.getRoutes()) {
                             if (r != null && r.isDefaultRoute()) {
                                 QcConnectivityService.this.removeRoute(p, r, TO_DEFAULT_TABLE);
                             }
@@ -4810,7 +5391,7 @@ public class QcConnectivityService extends ConnectivityService {
                     if (DBG) log("removing default routes for " + netType);
                     LinkProperties p = mCurrentLinkProperties[netType];
                     if (p == null) return;
-                    for (RouteInfo r : p.getAllRoutes()) {
+                    for (RouteInfo r : p.getRoutes()) {
                         if (r != null && r.isDefaultRoute()) {
                             QcConnectivityService.this.removeRoute(p, r, TO_DEFAULT_TABLE);
                         }
@@ -4989,7 +5570,7 @@ public class QcConnectivityService extends ConnectivityService {
                     InetAddress gw4Addr = null, gw6Addr = null;
                     String ifaceName = newLp.getInterfaceName();
                     if (! TextUtils.isEmpty(ifaceName)) {
-                        for (RouteInfo r : newLp.getAllRoutes()) {
+                        for (RouteInfo r : newLp.getRoutes()) {
                             if (! r.isDefaultRoute()) continue;
                             if (r.getGateway() instanceof Inet4Address)
                                 gw4Addr = r.getGateway();
@@ -5811,6 +6392,15 @@ public class QcConnectivityService extends ConnectivityService {
     }
 
     @Override
+    public void supplyMessengerForSubscription(int networkType, Messenger messenger, int subId) {
+        enforceConnectivityInternalPermission();
+
+        if (isNetworkTypeValid(networkType) && mNetTrackers[networkType] != null) {
+            mNetTrackers[networkType].supplyMessengerForSubscription(messenger, subId);
+        }
+    }
+
+    @Override
     public int findConnectionTypeForIface(String iface) {
         enforceConnectivityInternalPermission();
 
@@ -5912,6 +6502,15 @@ public class QcConnectivityService extends ConnectivityService {
      */
     private static final int CMP_RESULT_CODE_PROVISIONING_NETWORK = 5;
 
+    /**
+     * The mobile network is provisioning
+     */
+
+    private static final int CMP_RESULT_CODE_IS_PROVISIONING = 6;
+
+    private AtomicBoolean mIsProvisioningNetwork = new AtomicBoolean(false);
+    private AtomicBoolean mIsStartingProvisioning = new AtomicBoolean(false);
+
     private AtomicBoolean mIsCheckingMobileProvisioning = new AtomicBoolean(false);
 
     @Override
@@ -5982,9 +6581,25 @@ public class QcConnectivityService extends ConnectivityService {
                                 setProvNotificationVisible(true,
                                         ConnectivityManager.TYPE_MOBILE_HIPRI, ni.getExtraInfo(),
                                         url);
+                                // Mark that we've got a provisioning network
+                                // and Disable Mobile Data until user actually
+                                // starts provisioning.
+                                mIsProvisioningNetwork.set(true);
+                                MobileDataStateTracker mdst = (MobileDataStateTracker)
+                                    mNetTrackers[ConnectivityManager.TYPE_MOBILE];
+                                mdst.setInternalDataEnable(false);
                             } else {
                                 if (DBG) log("CheckMp.onComplete: warm (no dns/tcp), no url");
                             }
+                            break;
+                        }
+                        case CMP_RESULT_CODE_IS_PROVISIONING: {
+                            // FIXME: Need to know when provisioning is done.
+                            // Probably we can check the completion status if
+                            // successful we're done if we "timedout" or still
+                            // connected to provisioning APN turn off data?
+                            if (DBG) log("CheckMp.onComplete: provisioning started");
+                            mIsStartingProvisioning.set(false);
                             break;
                         }
                         default: {
@@ -6081,6 +6696,12 @@ public class QcConnectivityService extends ConnectivityService {
             if (mCs.isNetworkSupported(ConnectivityManager.TYPE_MOBILE) == false) {
                 result = CMP_RESULT_CODE_NO_CONNECTION;
                 log("isMobileOk: X not mobile capable result=" + result);
+                return result;
+            }
+
+            if (mCs.mIsStartingProvisioning.get()) {
+                result = CMP_RESULT_CODE_IS_PROVISIONING;
+                log("isMobileOk: X is provisioning result=" + result);
                 return result;
             }
 
@@ -6402,14 +7023,13 @@ public class QcConnectivityService extends ConnectivityService {
 
         // If provisioning network handle as a special case,
         // otherwise launch browser with the intent directly.
-        NetworkInfo ni = getProvisioningNetworkInfo();
-        if ((ni != null) && ni.isConnectedToProvisioningNetwork()) {
-            if (DBG) log("handleMobileProvisioningAction: on provisioning network");
+        if (mIsProvisioningNetwork.get()) {
+            if (DBG) log("handleMobileProvisioningAction: on prov network enable then launch");
             MobileDataStateTracker mdst = (MobileDataStateTracker)
                     mNetTrackers[ConnectivityManager.TYPE_MOBILE];
             mdst.enableMobileProvisioning(url);
         } else {
-            if (DBG) log("handleMobileProvisioningAction: on default network");
+            if (DBG) log("handleMobileProvisioningAction: not prov network, launch browser directly");
             Intent newIntent = Intent.makeMainSelectorActivity(Intent.ACTION_MAIN,
                     Intent.CATEGORY_APP_BROWSER);
             newIntent.setData(Uri.parse(url));
