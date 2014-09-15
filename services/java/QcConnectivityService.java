@@ -1091,7 +1091,7 @@ public class QcConnectivityService extends ConnectivityService {
 
     private boolean teardownForSubscription(NetworkStateTracker netTracker,int subId) {
         if (netTracker.teardown(subId)) {
-            netTracker.setTeardownRequested(true);
+            netTracker.setTeardownRequested(true, subId);
             return true;
         } else {
             return false;
@@ -2648,8 +2648,9 @@ public class QcConnectivityService extends ConnectivityService {
     private void handleDisconnect(NetworkInfo info) {
 
         int prevNetType = info.getType();
+        int subId = info.getSubscription();
 
-        mNetTrackers[prevNetType].setTeardownRequested(false);
+        mNetTrackers[prevNetType].setTeardownRequested(false, subId);
 
         // Remove idletimer previously setup in {@code handleConnect}
         removeDataActivityTracking(prevNetType);
@@ -2860,7 +2861,8 @@ public class QcConnectivityService extends ConnectivityService {
      * @param info the {@link NetworkInfo} for the failed network
      */
     private void handleConnectionFailure(NetworkInfo info) {
-        mNetTrackers[info.getType()].setTeardownRequested(false);
+        int subId = info.getSubscription();
+        mNetTrackers[info.getType()].setTeardownRequested(false, subId);
 
         String reason = info.getReason();
         String extraInfo = info.getExtraInfo();
@@ -2993,6 +2995,7 @@ public class QcConnectivityService extends ConnectivityService {
 
     private void handleConnect(NetworkInfo info) {
         final int newNetType = info.getType();
+        int subId = info.getSubscription();
         if (DBG)log("QcConnectivityService:NetworkInfo handleConnect "+ info);
         setupDataActivityTracking(newNetType);
 
@@ -3056,7 +3059,7 @@ public class QcConnectivityService extends ConnectivityService {
             updateNetworkSettings(thisNet);
             updateTcpDelayedAckSettings(thisNet);
         }
-        thisNet.setTeardownRequested(false);
+        thisNet.setTeardownRequested(false, subId);
         if (ConnectivityManager.isNetworkTypeMobile(newNetType)) {
           // Skip MTU update here. Let Radio implementation
           // handle this.
@@ -4927,6 +4930,8 @@ public class QcConnectivityService extends ConnectivityService {
 
                 if (DBG) log(getCurrentState().getName() + " handleDisconnect");
                 int type = info.getType();
+                int subId = info.getSubscription();
+
 
                 // dont handle network types other than my and other DefaultNet
                 if ( !mNetConfigs[type].isDefault() || !mConnectedDefaultNetworks.contains(type)) {
@@ -4974,7 +4979,7 @@ public class QcConnectivityService extends ConnectivityService {
                 }
 
                 //handle other def net disconnect
-                mNetTrackers[type].setTeardownRequested(false);
+                mNetTrackers[type].setTeardownRequested(false, subId);
 
                 Intent intent = new Intent(ConnectivityManager.CONNECTIVITY_ACTION);
                 intent.putExtra(ConnectivityManager.EXTRA_NETWORK_INFO, info);
@@ -5068,6 +5073,7 @@ public class QcConnectivityService extends ConnectivityService {
             protected int handleConnect(NetworkInfo info) {
 
                 if (DBG) log(getCurrentState().getName() + " handleConnect");
+                int subId = info.getSubscription();
                 final int type = info.getType();
                 final NetworkStateTracker thisNet = mNetTrackers[type];
 
@@ -5105,7 +5111,7 @@ public class QcConnectivityService extends ConnectivityService {
                     mOtherDefaultConnectionSequence++;
                     mOtherInetConditionChangeInFlight = false;
                 }
-                thisNet.setTeardownRequested(false);
+                thisNet.setTeardownRequested(false, subId);
                 if (type == myDefaultNet) {
                     updateNetworkSettings(thisNet);
                     updateTcpDelayedAckSettings(thisNet);
