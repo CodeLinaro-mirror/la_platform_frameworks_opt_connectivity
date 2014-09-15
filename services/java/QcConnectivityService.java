@@ -562,8 +562,15 @@ public class QcConnectivityService extends ConnectivityService {
         mTelephonyManager = (TelephonyManager) mContext.getSystemService(Context.TELEPHONY_SERVICE);
         mSimTelephonyManager=(MSimTelephonyManager) context.getSystemService(Context.MSIM_TELEPHONY_SERVICE);
         if(mSimTelephonyManager!=null){
-           mDefaultSubscription =  mSimTelephonyManager.getDefaultSubscription();
-          }
+           try {
+               mDefaultSubscription = Settings.Global.getInt(mContext.getContentResolver(),
+                       Settings.Global.MULTI_SIM_DEFAULT_DATA_CALL_SUBSCRIPTION);
+               log("QcConnectivityService mDefaultSub - "  + mDefaultSubscription);
+            } catch (SettingNotFoundException e) {
+                log("MULTI_SIM_DEFAULT_DATA_CALL_SUBSCRIPTION not found in settings manager");
+                e.printStackTrace();
+            }
+        }
         try {
             mPolicyManager.registerListener(mPolicyListener);
         } catch (RemoteException e) {
@@ -813,6 +820,7 @@ public class QcConnectivityService extends ConnectivityService {
                                 Settings.Global.MULTI_SIM_DEFAULT_DATA_CALL_SUBSCRIPTION);
                         newPreferredSub = Settings.Global.getInt(mContext.getContentResolver(),
                                 Settings.Global.MULTI_SIM_DATA_CALL_SUBSCRIPTION);
+                        log("onChange mDefaultSub - "  + mDefaultSubscription);
                         if (DBG)
                             log("MultiSimObserver onChange event captured with oldDefaultSub "
                                     + mDefaultSubscription + " changed default sub to "
@@ -1701,7 +1709,7 @@ public class QcConnectivityService extends ConnectivityService {
             // allowed on non DDS sub
             if (mSimTelephonyManager != null) {
                 if (usedNetworkType != ConnectivityManager.TYPE_MOBILE_MMS
-                        && subId != mSimTelephonyManager.getDefaultSubscription()) {
+                        && subId != mSimTelephonyManager.getDefaultDataSubscription()) {
                     if (DBG)
                         log("startUsingNetworkFeatureForSubscription Only MMS call"
                     +" is allowed on non DDS sub. APN_REQUEST_FAILED for networkType "
@@ -2268,10 +2276,10 @@ public class QcConnectivityService extends ConnectivityService {
     private NetworkInfo getNetworkInfoForMultiSim(NetworkStateTracker tracker) {
         NetworkInfo newNetworkInfo=tracker.getNetworkInfo();
         if(mSimTelephonyManager.isMultiSimEnabled()){
-            if(mSimTelephonyManager.getDefaultSubscription()
+            if (mSimTelephonyManager.getDefaultDataSubscription()
                     ==mSimTelephonyManager.getPreferredDataSubscription()){
                 newNetworkInfo=tracker.
-                        getNetworkInfo(mSimTelephonyManager.getDefaultSubscription());
+                        getNetworkInfo(mSimTelephonyManager.getDefaultDataSubscription());
             }else{
                 newNetworkInfo=tracker.
                         getNetworkInfo(mSimTelephonyManager.getPreferredDataSubscription());
