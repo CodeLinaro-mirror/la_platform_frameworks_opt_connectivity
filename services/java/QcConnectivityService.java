@@ -2436,6 +2436,14 @@ public class QcConnectivityService extends ConnectivityService {
         return retVal;
     }
 
+    public boolean getMobileDataEnabledOnSubscription(int subId) {
+        enforceAccessPermission();
+        boolean retVal = Settings.Global.getInt(mContext.getContentResolver(),
+                Settings.Global.MOBILE_DATA + subId, 1) == 1;
+        if (VDBG) log("getMobileDataEnabledOnSubscription return " + retVal + "subId " + subId);
+        return retVal;
+    }
+
     @Override
     public void setDataDependency(int networkType, boolean met) {
         enforceConnectivityInternalPermission();
