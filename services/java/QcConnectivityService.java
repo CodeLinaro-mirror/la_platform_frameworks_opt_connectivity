@@ -714,7 +714,6 @@ public class QcConnectivityService extends ConnectivityService {
             }
         }
 
-        mTethering = new Tethering(mContext, mNetd, statsService, this, mHandler.getLooper());
 
         //set up the listener for user state for creating user VPNs
         IntentFilter intentFilter = new IntentFilter();
@@ -723,6 +722,8 @@ public class QcConnectivityService extends ConnectivityService {
         mContext.registerReceiverAsUser(
                 mUserIntentReceiver, UserHandle.ALL, intentFilter, null, null);
         mClat = new Nat464Xlat(mContext, mNetd, this, mHandler);
+
+        mTethering = new Tethering(mContext, mNetd, statsService, this, mClat, mHandler.getLooper());
 
         try {
             mNetd.registerObserver(mTethering);
